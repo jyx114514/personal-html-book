@@ -83,6 +83,8 @@ Markdown import uses conservative validation: native HTML tags must be lowercase
 
 Markdown imports and site pages share emphasis parsing: CJK punctuation boundaries such as `**注意：**后文` and `这是**关键结论。**后文` produce `<strong>`. Prose inside HTML panels (including `CoursePanel`) supports emphasis while preserving tags and attributes. Code, scripts, SVG and rendered formulas retain their stars. Use `\*\*literal stars\*\*` or backticks for syntax examples. This applies during Markdown rendering; default repacking never rewrites an existing HTML body.
 
+Standalone HTML provides a right-hand References shelf at widths of 1280px and above. Hover over a paragraph, code block, image or table to reveal its Pin handle; drag the handle to the shelf or click it to keep a static copy. Images also support direct dragging. Select text and press Ctrl+Alt+P to pin its containing block. The shelf and long cards scroll independently. Code keeps its syntax highlighting and copy button; SVG figures keep captions and internal references. Tables keep headers, captions, merged cells and all data; wide tables scroll horizontally inside their cards. Pinning from a paragraph or image inside a cell keeps the whole table. The source stays in place. Cards offer Go to source and Remove; the shelf offers Clear and Collapse. References and the notes summary panel alternate, with space reserved beside the body. Narrow screens collapse the shelf without discarding cards; reopen it after returning to a wide screen. Pins last only for the current page session and clear on refresh; they are not written into the HTML or annotation backups. Default repacking enables this for existing textbooks.
+
 <!-- readme-section: genes -->
 ## Gene sequence viewer
 

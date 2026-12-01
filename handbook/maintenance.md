@@ -71,6 +71,8 @@ pnpm run verify:html
 
 宽屏外壳回归在 1280/1440/1920/2560px 下检查正文占用可用宽度、左右边距 24–64px 和无整页横向溢出，并验证打开笔记面板后正文不被遮挡；同时保留 320/390px 的窄屏与中英文明暗模式检查。固定样式的实现来源为 `custom.css`、`outline.css`、`standalone/layout.css`、`standalone/annotations.css` 及 `gene-viewer.css` / `gene-map.mjs`，根目录 `example.html` 提供公开预览。样式修改须同步当前预览并完成交付验收；常规资源刷新原样保留正文及静态图谱。
 
+参考栏由 `standalone/reference-shelf.ts` 和 `standalone/reference-shelf.css` 维护。`scripts/browser-reference-shelf.test.mjs` 纳入默认浏览器验收，检查断网下从收起状态真实拖入段落、图片直接拖入、代码副本复制与高亮、表格单元格发起的整表拖入、无容器及两种共享滚动容器的表格、表头引用与合并单元格和表注保留、表格独立横向滚动、SVG ID 隔离、重复挂起去重、独立滚动、原文保护、笔记面板切换、中英文明暗模式、1280/1440/1920/2560px 占位与 320/390/800/1279px 收起、键盘挂起、移除与清空，以及禁用 JavaScript 阅读。截图保存在 `internal/reference-shelf-test/`。
+
 原生图解浏览器回归使用 `node --test scripts/browser-diagrams.test.mjs`，同样是默认 `verify` 的必过项。它实际构建制作手册中的 SVG 示例，检查断网打开、无 JavaScript 静态图、播放/暂停/继续/重置、键盘操作、多图隔离、减少动态效果、深色模式、320/390 像素窄屏及网站换页后的控件初始化。截图、演示 HTML 与报告保存在 `internal/native-diagram-test/`。常规导出回归同时检查 SVG 原样导入、重新打包保留，以及绘图属性与动画值中的外部资源引用。
 
 交付验收比较启用及关闭 JavaScript 后的可读正文时，不计入渐进显示的动画控件标签；图形、图注及正文仍须保留。图解回归同时确认有效动画页面能通过，并注入删除正文段落的脚本，验证检查仍会拒绝真实内容缺失。

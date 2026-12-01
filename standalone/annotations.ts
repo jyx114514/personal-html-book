@@ -262,10 +262,12 @@ export function mountAnnotations(scope: ParentNode) {
     popover.hidden = true
   }
   function openPanel() {
+    document.dispatchEvent(new Event('course:notes-open'))
     finishEditing(); toolbar.hidden = true; popover.hidden = true
     if (!panel.open) { if (matchMedia('(max-width: 800px)').matches) panel.showModal(); else panel.show(); document.documentElement.classList.add('course-notes-open'); toggle.setAttribute('aria-expanded', 'true'); refresh(true) }
   }
   function closePanel() { finishEditing(); panel.close() }
+  document.addEventListener('course:reference-open', () => { if (panel.open) closePanel() })
   panel.addEventListener('close', () => {
     finishEditing(); document.documentElement.classList.remove('course-notes-open'); toggle.setAttribute('aria-expanded', 'false')
     const target = focusAfterClose ?? toggle; target.focus({ preventScroll: true }); focusAfterClose = null; refresh(true)
