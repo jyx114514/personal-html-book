@@ -10,12 +10,18 @@ import { extractDiagramExample, extractInteractionScript } from './verification-
 // Markdown rendering normalizes CRLF to LF; retain every other SVG character.
 const normalizeLineEndings = text => text.replace(/\r\n/g, '\n')
 
-test('runtime bundles include only current experiment islands and re-export rechecks the edited body', async t => {
+test('runtime bundles include only the current labs, Gene viewers and animations, including after HTML edits', async t => {
   const { fixture, cleanup } = await createFixture()
   t.after(cleanup)
+  const gene = '```gene-viewer\n{"name":"Sequence example","sequence":"ACGT"}\n```'
+  const guide = await readFile(new URL('../handbook/authoring.md', import.meta.url), 'utf8')
+  const diagram = normalizeLineEndings(extractDiagramExample(guide))
   const topics = {
     native: '',
-    'native-again': '',
+    'native-again': '```html\n<section data-gene-viewer></section>\n```\n\n<!-- <figure data-course-animation></figure> -->',
+    gene,
+    diagrams: diagram,
+    'gene-diagrams': `${gene}\n\n${diagram}`,
     omics: '<OmicsLab mode="tpm" />',
     computer: '<ComputerLab mode="bits" />',
     gradient: '<GradientDemo />',
@@ -32,11 +38,16 @@ test('runtime bundles include only current experiment islands and re-export rech
   const documents = Object.fromEntries(await Promise.all(Object.keys(topics).map(async topic => [topic, await readFile(path.join(fixture, 'dist', `${topic}.html`), 'utf8')])))
   const scripts = Object.fromEntries(Object.entries(documents).map(([topic, html]) => [topic, extractInteractionScript(html)]))
   const signatures = { omics: 'RNA-seq', computer: 'binary32', gradient: '链式法则' }
+  const styles = html => html.match(/<style id="course-design-system">([\s\S]*?)<\/style>/)[1]
   for (const [topic, script] of Object.entries(scripts)) {
     assertStandaloneResources(documents[topic])
     for (const [component, signature] of Object.entries(signatures)) {
       assert.equal(script.includes(signature), topic === component || topic === 'mixed', `${topic} unexpectedly includes or omits ${component}`)
     }
+    const hasGene = ['gene', 'gene-diagrams'].includes(topic)
+    assert.equal(script.includes('data-gene-copy-fallback'), hasGene, `${topic} Gene viewer script`)
+    assert.equal(styles(documents[topic]).includes('--gene-map-zoom'), hasGene, `${topic} Gene viewer styles`)
+    assert.equal(script.includes('data-course-animation-reset'), ['diagrams', 'gene-diagrams'].includes(topic), `${topic} animation script`)
   }
   assert.equal(scripts.native, scripts['native-again'], 'Equal component sets should share identical runtime bundles')
   assert.doesNotMatch(scripts.native, /__vueParentComponent/)
@@ -45,8 +56,7 @@ test('runtime bundles include only current experiment islands and re-export rech
   assert.ok(Buffer.byteLength(scripts.native) < 2_000_000, 'Shared reading and formula tools exceeded the offline runtime budget')
   assert.ok(Buffer.byteLength(scripts.mixed) - Buffer.byteLength(scripts.native) > 60_000, 'Experiment-free output must omit the experiment payload')
   t.diagnostic(JSON.stringify({ runtimeBytes: Object.fromEntries(Object.entries(scripts).map(([topic, script]) => [topic, Buffer.byteLength(script)])) }))
-  const nativeStyles = documents.native.match(/<style id="course-design-system">([\s\S]*?)<\/style>/)[1]
-  assert.doesNotMatch(nativeStyles, /data-v-/)
+  assert.doesNotMatch(styles(documents.native), /data-v-/)
   const body = html => html.match(/<!-- course:body:start -->\n([\s\S]*?)\n<!-- course:body:end -->/)[1]
   const target = path.join(fixture, 'dist/native.html')
   const islandContent = documents.omics.match(/<article class="vp-doc">([\s\S]*?)<\/article>/)[1]
@@ -57,11 +67,22 @@ test('runtime bundles include only current experiment islands and re-export rech
   const repacked = await readFile(target, 'utf8')
   assert.equal(body(repacked), body(edited))
   assert.equal(extractInteractionScript(repacked), scripts.omics, 'Adding an island directly in HTML must add its runtime')
-  await writeFile(target, documents.native)
+  const nativeIslands = documents['gene-diagrams'].match(/<article class="vp-doc">([\s\S]*?)<\/article>/)[1]
+    .replace('data-gene-viewer', 'DATA-GENE-VIEWER')
+    .replace('data-course-animation', 'DATA-COURSE-ANIMATION')
+  const editedNative = documents.native.replace('</article>', nativeIslands + '</article>')
+  await writeFile(target, editedNative)
+  build('native')
+  const repackedNative = await readFile(target, 'utf8')
+  assert.equal(body(repackedNative), body(editedNative))
+  assert.equal(extractInteractionScript(repackedNative), scripts['gene-diagrams'])
+  assert.equal(styles(repackedNative), styles(documents['gene-diagrams']))
+  await writeFile(target, repackedNative.replace(nativeIslands, ''))
   build('native')
   const withoutIsland = await readFile(target, 'utf8')
   assert.equal(body(withoutIsland), body(documents.native))
-  assert.equal(extractInteractionScript(withoutIsland), scripts.native, 'Removing all islands must remove the experiment runtime')
+  assert.equal(extractInteractionScript(withoutIsland), scripts.native, 'Removing islands must also remove their runtimes')
+  assert.equal(styles(withoutIsland), styles(documents.native))
 })
 
 test('resource validation rejects external HTML/CSS resources regardless of quoting', () => {

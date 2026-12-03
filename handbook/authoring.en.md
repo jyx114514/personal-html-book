@@ -41,7 +41,7 @@ The manifest lives at `content/my-topic/manifest.json`; chapters needed for the 
 
 The current `example.html` and shared implementation are the approved default style. New topics retain the existing fonts, colors, wide-screen layout, code toolbar, notes and map styling. Changes to these defaults require an explicit user request. The visual baseline does not restrict textbook subjects, languages or content.
 
-The exporter bundles only allowlisted experiment components identified by `data-course-component` in the current HTML body. Without those experiments, it includes only native outline, copy, and diagram scripts, omitting the Vue experiment runtime. Default asset refresh also rescans the current body, so adding or removing experiments directly in HTML updates their dependencies on re-export while preserving the body.
+The exporter scans the current HTML body for `data-course-component`, `data-gene-viewer`, and `data-course-animation`. It bundles the requested experiments, Gene viewer, and animation code with their styles. After adding or removing those sections in HTML, use default re-export to refresh the embedded dependencies and preserve the body.
 
 ```bash
 # First build: after supplying the manifest and chapters, export the topic

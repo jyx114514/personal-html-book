@@ -75,21 +75,34 @@ const mathRequire = createRequire(import.meta.resolve('markdown-it-mathjax3'))
 const mathRoot = path.dirname(mathRequire.resolve('mathjax-full/package.json'))
 const mathLicense = `/*! MathJax · Copyright (c) 2017-2022 The MathJax Consortium\n${await readFile(path.join(mathRoot, 'LICENSE'), 'utf8')}\n*/`
 const { parse: parseHtml } = parserRequire('@vue/compiler-dom')
+const nativeEnhancements = [
+  { marker: 'data-course-animation', module: 'diagrams', mount: 'mountDiagrams' },
+  { marker: 'data-gene-viewer', module: 'gene-viewer', mount: 'mountGeneViewers' },
+]
 const clientBundles = new Map()
 async function getClientBundle(body) {
   const used = new Set()
+  const markers = new Set()
   function collect(node) {
-    const name = node.props?.find(prop => prop.type === 6 && prop.name.toLowerCase() === 'data-course-component')?.value?.content
-    if (Object.hasOwn(labs, name)) used.add(name)
+    for (const prop of node.props ?? []) {
+      if (prop.type !== 6) continue
+      const attribute = prop.name.toLowerCase()
+      markers.add(attribute)
+      if (attribute === 'data-course-component' && Object.hasOwn(labs, prop.value?.content)) used.add(prop.value.content)
+    }
+    // 模板内容不属于浏览器可直接挂载的页面节点。
+    if (node.tag?.toLowerCase() === 'template') return
     for (const child of node.children ?? []) collect(child)
   }
   collect(parseHtml(body, { parseMode: 'html' }))
   const names = labNames.filter(name => used.has(name))
-  const key = names.join('-') || 'native'
+  const enhancements = nativeEnhancements.filter(({ marker }) => markers.has(marker))
+  const key = [...names, ...enhancements.map(({ module }) => module)].join('-') || 'native'
   if (clientBundles.has(key)) return clientBundles.get(key)
   const entry = path.join(generated, `client-${key}.ts`)
   await writeFile(entry, [
     "import { mountStandalone } from '../standalone/main'",
+    ...enhancements.map(({ module, mount }) => `import { ${mount} } from '../docs/.vitepress/theme/${module}'`),
     ...(names.length ? [
       "import { createSSRApp } from 'vue'",
       ...labImports(names),
@@ -100,7 +113,7 @@ for (const island of Array.from(document.querySelectorAll<HTMLElement>('[data-co
   createSSRApp(labs[name], island.dataset.mode ? { mode: island.dataset.mode } : {}).mount(island)
 }`,
     ] : []),
-    'mountStandalone()',
+    `mountStandalone([${enhancements.map(({ mount }) => mount).join(', ')}])`,
   ].join('\n'))
   const client = await build({
     root, configFile: false, plugins: [vue()],

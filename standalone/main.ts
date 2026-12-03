@@ -1,6 +1,4 @@
 import { mountOutline } from '../docs/.vitepress/theme/outline'
-import { mountDiagrams } from '../docs/.vitepress/theme/diagrams'
-import { mountGeneViewers } from '../docs/.vitepress/theme/gene-viewer'
 import { mountCopyButtons } from './copy'
 import { mountAnnotations } from './annotations'
 import { mountReferenceShelf } from './reference-shelf'
@@ -11,11 +9,10 @@ import '../docs/.vitepress/theme/custom.css'
 import './layout.css'
 import '../docs/.vitepress/theme/outline.css'
 
-// The generated entry hydrates only the experiments present in the current body.
-export function mountStandalone() {
+// 构建入口只传入当前正文需要的增强模块。
+export function mountStandalone(enhancements: Array<(root: Document) => void>) {
   mountOutline(document)
-  mountDiagrams(document)
-  mountGeneViewers(document)
+  for (const mount of enhancements) mount(document)
   mountCopyButtons(document)
   mountAnnotations(document)
   mountReferenceShelf(document)
