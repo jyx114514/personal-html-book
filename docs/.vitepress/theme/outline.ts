@@ -17,6 +17,44 @@ export function mountOutline(scope: ParentNode) {
   let expanded = false
   let frame = 0
   const links = Array.from(nav?.querySelectorAll<HTMLAnchorElement>('a[href^="#"]') ?? [])
+  const filter = document.createElement('input')
+  filter.type = 'search'
+  filter.className = 'course-outline-filter'
+  filter.placeholder = ui.filterOutline
+  filter.setAttribute('aria-label', ui.filterOutline)
+  const empty = document.createElement('p')
+  empty.textContent = ui.noChapters
+  empty.className = 'course-outline-empty'
+  empty.setAttribute('role', 'status')
+  empty.hidden = true
+  const items = Array.from(nav?.querySelectorAll('li') ?? []).reverse()
+  const branchState = new Map<HTMLDetailsElement, boolean>()
+  const itemLabels = items.map(item => ({
+    item,
+    name: item.querySelector(':scope > a, :scope > details > summary > a')?.textContent?.toLocaleLowerCase() ?? '',
+    branch: item.querySelector<HTMLDetailsElement>(':scope > details'),
+  }))
+  if (nav && items.length) nav.prepend(filter, empty)
+  function filterItems() {
+    const query = filter.value.trim().toLocaleLowerCase()
+    if (!query) {
+      items.forEach(item => { item.hidden = false })
+      for (const [branch, open] of branchState) branch.open = open
+      branchState.clear()
+      empty.hidden = true
+      return
+    }
+    for (const { item, name, branch } of itemLabels) {
+      const hasChild = !!branch?.querySelector(':scope > ol > li:not([hidden])')
+      item.hidden = !name.includes(query) && !hasChild
+      if (branch) {
+        if (!branchState.has(branch)) branchState.set(branch, branch.open)
+        branch.open = hasChild
+      }
+    }
+    empty.hidden = items.some(item => !item.hidden)
+  }
+  filter.addEventListener('input', filterItems)
   const targets = links.flatMap(link => {
     const element = document.getElementById(decodeHash(link.hash))
     return element ? [{ link, element }] : []
@@ -35,7 +73,7 @@ export function mountOutline(scope: ParentNode) {
       if (target.element.getBoundingClientRect().top <= 140) current = target
       else break
     }
-    if (current) {
+    if (current && !filter.value.trim()) {
       let branch = current.link.closest<HTMLDetailsElement>('details.outline-branch')
       while (branch) { branch.open = true; branch = branch.parentElement?.closest<HTMLDetailsElement>('details.outline-branch') ?? null }
     }
@@ -73,6 +111,9 @@ export function mountOutline(scope: ParentNode) {
   updateActive()
 
   return () => {
+    filter.removeEventListener('input', filterItems)
+    filter.remove()
+    empty.remove()
     cleanups.forEach(cleanup => cleanup())
     toggle?.removeEventListener('click', onToggle)
     media.removeEventListener('change', onResize)

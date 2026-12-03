@@ -44,6 +44,7 @@ pnpm run preview
 
 # Delivery verification of the current built standalone HTML files
 pnpm run verify:html
+pnpm run verify:html --topic my-topic
 ```
 
 | Command | Coverage | What passing establishes |
@@ -51,7 +52,7 @@ pnpm run verify:html
 | `verify:static` | Documentation, types, full lint, model checks, isolated export and site builds | Static and build checks passed; offline usability remains unverified |
 | `verify:browser` | Chinese/English shell, SVG, annotation and Gene map fixtures, offline `file://`, request monitoring, no JS, interactions, wide and narrow viewports | Browser regression of the workflow passed, not acceptance of arbitrary textbooks |
 | `verify` | Both layers required; missing browsers fail | Complete local workflow verification passed |
-| `verify:html` | All current local `dist/` HTML files and manifests, copied for isolated verification | The current books listed in the report passed automated delivery checks; scientific content still requires review |
+| `verify:html` | All current local `dist/` books or the book selected by `--topic`, copied with manifests for isolated verification | The current books listed in the report passed automated delivery checks; scientific content still requires review |
 
 <!-- readme-section: regression -->
 ### Regression coverage
@@ -71,7 +72,9 @@ Specific assertions live in the tests. Local verification uses isolated copies t
 - Register new labs in `docs/.vitepress/theme/labs-registry.mjs` with their component name, supported modes and optional self-check scripts. Place components at `components/<name>.vue`. The exporter, site and verifier read the registry.
 - After editing root `SKILL.md`, run `pnpm run sync:agents`. Verification checks AGENTS, the Skill copy, and section markers and executable examples in both language editions of the README and handbooks. Authors verify translation meaning. Verification runs locally.
 - For `verify:html`, the default minimum body length is 1 and minimum formula count is 0. Set `minBodyLength` and `minFormulas` under `validation` in the topic manifest. Pass additional private identifiers in the local `COURSE_PRIVATE_TERMS` environment variable as a JSON array of nonempty strings. Verification fails when the textbook, manifest or verification environment is missing.
-- Export backups live in `internal/html-export-backups/`. Archive them manually after confirming recovery points. Git ignore rules do not remove tracked or previously published content. Keep a local copy when removing files from tracking. Rewriting history requires a private backup and authorization.
+- Exports back up the old HTML to `internal/html-export-backups/` when the output changes. The optional positive integer `resourceBackupLimit` caps new backups from ordinary asset refreshes for that book. Backups of targeted edits, Markdown replacements and historical exports remain available for manual archiving.
+- The client cache under `.standalone/cache/` is keyed by feature set, shared source and dependency versions. Delete the cache to rebuild client bundles. Repository text uses LF.
+- Use `--browser msedge`, `--browser chrome`, or `--browser chromium` to select a verification browser. The existing positional Playwright dependency directory remains supported.
 
 <!-- readme-section: scope -->
 ## Repository scope
@@ -85,6 +88,8 @@ Specific assertions live in the tests. Local verification uses isolated copies t
 | Root `example.html` public style and interaction preview | Other HTML, personal textbooks, and temporary comparisons |
 
 `content/` contributes only its `README.md`; `docs/` contributes only the config and shared theme code under `.vitepress/`, excluding caches and build output. Root `example.html` is the explicitly retained public style preview and reuses current shared resources; all other HTML files are ignored. Do not use `git add -f` to add textbooks or pages to this repository.
+
+Git ignore rules do not remove tracked or previously published content. Keep a local copy when removing files from tracking. Rewriting history requires a private backup and authorization.
 
 **Back up textbook bodies and local topic data separately.** This workflow repository does not back up or restore teaching content.
 

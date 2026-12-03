@@ -9,6 +9,7 @@
     "preview": "vitepress preview docs --host 127.0.0.1",
     "check": "vue-tsc --noEmit -p tsconfig.json",
     "build:standalone": "node scripts/build-standalone.mjs",
+    "append:standalone": "node scripts/build-standalone.mjs --append",
     "test": "node --test scripts/*.test.mjs",
     "check:scripts": "eslint scripts --max-warnings=0",
     "lint": "eslint scripts standalone docs/.vitepress/theme docs/.vitepress/config.mts eslint.config.mjs --max-warnings=0",

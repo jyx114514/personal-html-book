@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module'
-import { readFile, writeFile, mkdir, access, readdir, copyFile, mkdtemp } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { readFile, writeFile, mkdir, access, readdir, rm, mkdtemp, unlink, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
 import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createMarkdownRenderer } from 'vitepress'
@@ -10,7 +12,9 @@ import { renderMathWithTex } from './standalone-math.mjs'
 import { courseMarkdown } from './course-markdown.mjs'
 import { courseUi } from '../docs/.vitepress/theme/course-ui.mjs'
 import { labs } from '../docs/.vitepress/theme/labs-registry.mjs'
-import { buildOutlineTree, renderOutlineTree, outlineExcludedClasses } from '../docs/.vitepress/theme/outline-model.mjs'
+import { parseHtml, extractBody, escapeStyleEnd, escapeHtml as escape, applyEdits } from './html-utils.mjs'
+import { clientSourceHash, loadClientBundle, writeAtomic } from './standalone-cache.mjs'
+import { appendArticle, renderArticleOutline, syncOutline, syncMath, syncCode, texFingerprint } from './standalone-edits.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const generated = path.join(root, '.standalone')
@@ -22,12 +26,28 @@ function fail(message) {
   console.error(`独立 HTML 构建失败：${message}`)
   process.exit(1)
 }
-const fromMarkdown = args.includes('--from-markdown')
-const unknown = args.find(arg => arg.startsWith('--') && !['--all', '--from-markdown'].includes(arg))
-if (unknown) fail(`Unknown option: ${unknown}。用法：pnpm run build:standalone <topic> [--from-markdown] 或 pnpm run build:standalone --all`)
-let topics = args.filter(arg => !arg.startsWith('--'))
+let options, topics, chapterPath
+try {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    all: { type: 'boolean' }, 'from-markdown': { type: 'boolean' }, append: { type: 'boolean' },
+    'sync-outline': { type: 'boolean' }, 'sync-math': { type: 'boolean' }, 'sync-code': { type: 'string', multiple: true },
+  } })
+  options = values
+  topics = positionals
+  if (options.append) {
+    if (topics.length !== 2 || !/\.md$/i.test(topics[1])) throw new Error('用法：pnpm run append:standalone <topic> <chapter.md>')
+    chapterPath = path.resolve(topics.pop())
+  }
+  const localEdit = options.append || options['sync-outline'] || options['sync-math'] || options['sync-code']
+  if (localEdit && (options.all || options['from-markdown'] || topics.length !== 1)) {
+    throw new Error('局部更新需要指定一个已有主题，并且不能与 --all 或 --from-markdown 同时使用。')
+  }
+} catch (error) { fail(error.message) }
+const fromMarkdown = options['from-markdown']
+const localEdit = chapterPath || options['sync-outline'] || options['sync-math'] || options['sync-code']
+const backupRoot = path.join(root, 'internal', 'html-export-backups')
 await mkdir(dist, { recursive: true })
-if (!topics.length || args.includes('--all')) {
+if (!topics.length || options.all) {
   topics = [...new Set([...topics, ...(await readdir(dist)).filter(name => name.endsWith('.html')).map(name => name.slice(0, -5))])]
   if (!topics.length) fail('dist/ 中没有已有主题。新克隆不包含教材数据；请先准备 content/<topic>/manifest.json 及清单中的 Markdown 章节，然后运行 pnpm run build:standalone <topic>。')
 }
@@ -45,6 +65,8 @@ for (const topic of topics) {
   if (!manifest || manifest.topic !== topic || typeof manifest.title !== 'string' || !manifest.title || manifest.output !== `${topic}.html`) fail(`Invalid manifest: content/${topic}/manifest.json`)
   try { manifest.lang = new Intl.Locale(manifest.lang ?? 'zh-CN').toString() }
   catch { fail(`Invalid lang: content/${topic}/manifest.json`) }
+  if (manifest.noteMath !== undefined && ![true, false, 'auto'].includes(manifest.noteMath)) fail(`Invalid noteMath: content/${topic}/manifest.json`)
+  if (manifest.resourceBackupLimit !== undefined && (!Number.isSafeInteger(manifest.resourceBackupLimit) || manifest.resourceBackupLimit < 1)) fail(`Invalid resourceBackupLimit: content/${topic}/manifest.json`)
   manifests.set(topic, manifest)
 }
 await mkdir(generated, { recursive: true })
@@ -54,95 +76,102 @@ const labNames = Object.keys(labs)
 const labImports = names => names.map(name => `import ${name} from '../docs/.vitepress/theme/components/${name}.vue'`)
 async function getLabRenderer() {
   if (renderLab) return renderLab
-  const entry = path.join(generated, 'labs.ts')
+  const basename = path.join(generated, `labs-${randomUUID()}`)
+  const entry = basename + '.ts'
+  const target = basename + '.mjs'
   await writeFile(entry, `import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 ${labImports(labNames).join('\n')}
 const labs = { ${labNames.join(', ')} }
 export async function renderLab(name, mode) { return renderToString(createSSRApp(labs[name], mode ? { mode } : {})) }
 `)
-  const result = await build({ root, configFile: false, plugins: [vue()],
-    build: { ssr: entry, write: false, minify: false, rollupOptions: { output: { inlineDynamicImports: true } } } })
-  const chunk = result.output.find(file => file.type === 'chunk')
-  const target = path.join(generated, 'labs.mjs')
-  await writeFile(target, chunk.code)
-  renderLab = (await import(pathToFileURL(target).href)).renderLab
-  return renderLab
+  try {
+    const result = await build({ root, configFile: false, plugins: [vue()],
+      build: { ssr: entry, write: false, minify: false, rollupOptions: { output: { inlineDynamicImports: true } } } })
+    const chunk = result.output.find(file => file.type === 'chunk')
+    await writeFile(target, chunk.code)
+    renderLab = (await import(pathToFileURL(target).href)).renderLab
+    return renderLab
+  } finally {
+    await Promise.all([rm(entry, { force: true }), rm(target, { force: true })])
+  }
 }
 
-const parserRequire = createRequire(import.meta.resolve('vue/compiler-sfc'))
-const mathRequire = createRequire(import.meta.resolve('markdown-it-mathjax3'))
-const mathRoot = path.dirname(mathRequire.resolve('mathjax-full/package.json'))
-const mathLicense = `/*! MathJax · Copyright (c) 2017-2022 The MathJax Consortium\n${await readFile(path.join(mathRoot, 'LICENSE'), 'utf8')}\n*/`
-const { parse: parseHtml } = parserRequire('@vue/compiler-dom')
 const nativeEnhancements = [
   { marker: 'data-course-animation', module: 'diagrams', mount: 'mountDiagrams' },
   { marker: 'data-gene-viewer', module: 'gene-viewer', mount: 'mountGeneViewers' },
 ]
 const clientBundles = new Map()
-async function getClientBundle(body) {
+const sourceHash = clientSourceHash(root)
+async function getClientBundle(body, noteMath) {
   const used = new Set()
   const markers = new Set()
+  let bodyMath = false
   function collect(node) {
+    // 模板内容不属于浏览器可直接挂载的页面节点。
+    if (node.tag?.toLowerCase() === 'template') return
     for (const prop of node.props ?? []) {
       if (prop.type !== 6) continue
       const attribute = prop.name.toLowerCase()
       markers.add(attribute)
       if (attribute === 'data-course-component' && Object.hasOwn(labs, prop.value?.content)) used.add(prop.value.content)
+      if (attribute === 'data-tex' && prop.value?.content) bodyMath = true
     }
-    // 模板内容不属于浏览器可直接挂载的页面节点。
-    if (node.tag?.toLowerCase() === 'template') return
+    if (['mjx-container', 'math'].includes(node.tag?.toLowerCase())) bodyMath = true
     for (const child of node.children ?? []) collect(child)
   }
   collect(parseHtml(body, { parseMode: 'html' }))
   const names = labNames.filter(name => used.has(name))
   const enhancements = nativeEnhancements.filter(({ marker }) => markers.has(marker))
-  const key = [...names, ...enhancements.map(({ module }) => module)].join('-') || 'native'
+  const withNoteMath = noteMath === true || (noteMath !== false && bodyMath)
+  const key = [...names, ...enhancements.map(({ module }) => module), ...(withNoteMath ? ['note-math'] : [])].join('-') || 'native'
   if (clientBundles.has(key)) return clientBundles.get(key)
-  const entry = path.join(generated, `client-${key}.ts`)
-  await writeFile(entry, [
-    "import { mountStandalone } from '../standalone/main'",
-    ...enhancements.map(({ module, mount }) => `import { ${mount} } from '../docs/.vitepress/theme/${module}'`),
-    ...(names.length ? [
-      "import { createSSRApp } from 'vue'",
-      ...labImports(names),
-      `const labs = { ${names.join(', ')} }
+  const bundle = await loadClientBundle(path.join(generated, 'cache'), await sourceHash, key, async () => {
+    const entry = path.join(generated, `client-${randomUUID()}.ts`)
+    const mathRequire = withNoteMath && createRequire(import.meta.resolve('markdown-it-mathjax3'))
+    const mathRoot = mathRequire ? path.dirname(mathRequire.resolve('mathjax-full/package.json')) : undefined
+    const mathLicense = mathRoot ? `/*! MathJax · Copyright (c) 2017-2022 The MathJax Consortium\n${await readFile(path.join(mathRoot, 'LICENSE'), 'utf8')}\n*/` : undefined
+    await writeFile(entry, [
+      "import { mountStandalone } from '../standalone/main'",
+      ...enhancements.map(({ module, mount }) => `import { ${mount} } from '../docs/.vitepress/theme/${module}'`),
+      ...(withNoteMath ? ["import { renderNoteMath } from '../standalone/annotation-math.mjs'"] : []),
+      ...(names.length ? [
+        "import { createSSRApp } from 'vue'",
+        ...labImports(names),
+        `const labs = { ${names.join(', ')} }
 for (const island of Array.from(document.querySelectorAll<HTMLElement>('[data-course-component]'))) {
   const name = island.dataset.courseComponent as keyof typeof labs
   if (!Object.hasOwn(labs, name)) continue
   createSSRApp(labs[name], island.dataset.mode ? { mode: island.dataset.mode } : {}).mount(island)
 }`,
-    ] : []),
-    `mountStandalone([${enhancements.map(({ mount }) => mount).join(', ')}])`,
-  ].join('\n'))
-  const client = await build({
-    root, configFile: false, plugins: [vue()],
-    resolve: { alias: { 'mathjax-full': mathRoot } },
-    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-    build: { write: false, assetsInlineLimit: 10000000, cssCodeSplit: false,
-      lib: { entry, name: 'CourseInteractions', formats: ['iife'] },
-      rollupOptions: { output: { inlineDynamicImports: true, banner: mathLicense } } },
+      ] : []),
+      `mountStandalone([${enhancements.map(({ mount }) => mount).join(', ')}]${withNoteMath ? ', renderNoteMath' : ''})`,
+    ].join('\n'))
+    try {
+      const client = await build({
+        root, configFile: false, plugins: [vue()],
+        resolve: { alias: mathRoot ? { 'mathjax-full': mathRoot } : {} },
+        define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+        build: { write: false, assetsInlineLimit: 10000000, cssCodeSplit: false,
+          lib: { entry, name: 'CourseInteractions', formats: ['iife'] },
+          rollupOptions: { output: { inlineDynamicImports: true, banner: mathLicense } } },
+      })
+      const outputs = (Array.isArray(client) ? client : [client]).flatMap(result => result.output)
+      const chunks = outputs.filter(file => file.type === 'chunk')
+      if (chunks.length !== 1 || outputs.some(file => file.type === 'asset' && !file.fileName.endsWith('.css'))) throw new Error('Unbundled resources')
+      return {
+        js: chunks[0].code.replace(/<\/script/gi, '<\\/script'),
+        css: outputs.filter(file => file.type === 'asset').map(file => file.source).join('\n'),
+      }
+    } finally {
+      await rm(entry, { force: true })
+    }
   })
-  const outputs = (Array.isArray(client) ? client : [client]).flatMap(result => result.output)
-  const chunks = outputs.filter(file => file.type === 'chunk')
-  if (chunks.length !== 1 || outputs.some(file => file.type === 'asset' && !file.fileName.endsWith('.css'))) throw new Error('Unbundled resources')
-  const bundle = {
-    js: chunks[0].code.replace(/<\/script/gi, '<\\/script'),
-    css: outputs.filter(file => file.type === 'asset').map(file => file.source).join('\n'),
-  }
   clientBundles.set(key, bundle)
   return bundle
 }
-const escape = text => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
-const plain = text => {
-  const collect = node => node.type === 2 ? node.content : (node.children ?? []).map(collect).join('')
-  return collect(parseHtml(text, { parseMode: 'html' })).replace(/\u200b/g, '').trim()
-}
 let renderer
-async function importMarkdown(topic, manifest) {
-  const ui = courseUi(manifest.lang)
-  const source = path.join(root, 'content', topic)
-  if (!Array.isArray(manifest.chapters) || !manifest.chapters.length || new Set(manifest.chapters).size !== manifest.chapters.length) throw new Error('Invalid chapters')
+async function markdownRenderer() {
   // VitePress caches the renderer: install extensions once for a multi-topic export.
   if (!renderer) {
     renderer = await createMarkdownRenderer(root, { math: true })
@@ -160,22 +189,18 @@ async function importMarkdown(topic, manifest) {
       const rule = renderer.renderer.rules[type]
       if (typeof rule !== 'function') throw new Error(`Missing MathJax renderer: ${type}`)
       renderer.renderer.rules[type] = (...args) => {
-        const tex = escape(args[0][args[1]].content)
-        return renderMathWithTex(rule(...args), tex, args[3].courseMathStyles, type)
+        const tex = args[0][args[1]].content
+        return renderMathWithTex(rule(...args), escape(tex), args[3].courseMathStyles, type)
+          .replace('<mjx-container ', `<mjx-container data-course-tex-hash="${texFingerprint(tex)}" `)
       }
     }
   }
-  const chapters = []
-  const mathStyles = new Set()
-  for (const chapter of manifest.chapters) {
-    const target = path.resolve(source, chapter)
-    if (!target.startsWith(source + path.sep) || !target.endsWith('.md')) throw new Error('Invalid chapter path')
-    await access(target)
-    chapters.push(await readFile(target, 'utf8'))
-  }
+  return renderer
+}
+async function renderChapter(text, env) {
+  const markdown = await markdownRenderer()
   // A single render gives the anchor plugin a book-wide slug namespace.
-  const env = { courseTopic: topic, courseLang: manifest.lang, courseMathStyles: mathStyles }
-  let article = renderer.render(chapters.join('\n\n'), env) + '\n'
+  let article = markdown.render(text, env) + '\n'
   const replacements = []
   async function convert(node) {
     if (node.type === 1 && (node.tag === 'CoursePanel' || Object.hasOwn(labs, node.tag))) {
@@ -202,32 +227,26 @@ async function importMarkdown(topic, manifest) {
     for (const child of node.children ?? []) await convert(child)
   }
   await convert(parseHtml(article, { parseMode: 'html' }))
-  for (const replacement of replacements.sort((a, b) => b.start - a.start)) article = article.slice(0, replacement.start) + replacement.text + article.slice(replacement.end)
+  article = applyEdits(article, replacements)
   article = article.replace(/\s+v-pre=""/g, '')
   if (/<\/?[A-Z][A-Za-z]*\b/.test(article)) throw new Error('Unconverted component in article；Markdown 导入仅允许小写原生 HTML 标签（例如 <b>）；组件须使用构建器白名单。')
-  const descendants = node => (node.children ?? []).flatMap(child => [child, ...descendants(child)])
-  const attribute = (node, name) => node.props?.find(prop => prop.type === 6 && prop.name === name)?.value?.content
-  const nodes = []
-  function collect(node) {
-    const classes = attribute(node, 'class')?.split(/\s+/) ?? []
-    if (node.type === 1 && (node.props.some(prop => prop.name === 'data-course-component') || attribute(node, 'data-course-outline') === 'exclude' || classes.some(name => outlineExcludedClasses.includes(name)))) return
-    nodes.push(node)
-    for (const child of node.children ?? []) collect(child)
+  return article
+}
+
+async function importMarkdown(topic, manifest) {
+  const ui = courseUi(manifest.lang)
+  const source = path.join(root, 'content', topic)
+  if (!Array.isArray(manifest.chapters) || !manifest.chapters.length || new Set(manifest.chapters).size !== manifest.chapters.length) throw new Error('Invalid chapters')
+  const chapters = []
+  const mathStyles = new Set()
+  for (const chapter of manifest.chapters) {
+    const target = path.resolve(source, chapter)
+    if (!target.startsWith(source + path.sep) || !target.endsWith('.md')) throw new Error('Invalid chapter path')
+    await access(target)
+    chapters.push(await readFile(target, 'utf8'))
   }
-  const tree = parseHtml(article, { parseMode: 'html' })
-  for (const child of tree.children) collect(child)
-  const allNodes = descendants(tree)
-  const sourceNav = allNodes.find(node => attribute(node, 'class')?.split(/\s+/).includes('course-outline-source'))
-  const records = new Map(nodes.filter(node => /^h[2-6]$/.test(node.tag) && attribute(node, 'id')).map(node => [node, { href: '#' + attribute(node, 'id'), title: plain(node.loc.source), level: Number(node.tag.slice(1)) }]))
-  for (const link of sourceNav ? descendants(sourceNav).filter(node => node.tag === 'a' && attribute(node, 'href')?.startsWith('#')) : []) {
-    const href = attribute(link, 'href')
-    let id = href.slice(1)
-    try { id = decodeURIComponent(id) } catch { /* Keep literal hash. */ }
-    const target = nodes.find(node => attribute(node, 'id') === id)
-    if (target) records.set(target, { href, title: plain(link.loc.source), level: records.get(target)?.level ?? 2 })
-  }
-  const items = [...records.entries()].sort(([a], [b]) => a.loc.start.offset - b.loc.start.offset).map(([, item]) => item)
-  const nav = renderOutlineTree(buildOutlineTree(items))
+  const article = await renderChapter(chapters.join('\n\n'), { courseTopic: topic, courseLang: manifest.lang, courseMathStyles: mathStyles })
+  const nav = renderArticleOutline(parseHtml(article))
   const body = `<main class="textbook course-shell">
   <aside class="course-outline" aria-label="${escape(ui.outline)}">
     <div class="outline-heading">${escape(ui.heading)}</div>
@@ -250,31 +269,29 @@ for (const topic of topics) {
   const target = path.join(dist, manifest.output)
   let previous
   try { previous = await readFile(target, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error }
-  const existingBody = previous?.match(/<!-- course:body:start -->(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<!-- course:body:end -->/)
-  if (previous !== undefined && (!existingBody ||
-    previous.split('<!-- course:body:start -->').length !== 2 ||
-    previous.split('<!-- course:body:end -->').length !== 2)) {
-    fail('正文保护标记缺失、重复或顺序错误：' + manifest.output + '；请恢复唯一且有序的 course:body:start/end 标记后重试。')
-  }
+  const existingBody = previous === undefined ? undefined : extractBody(previous, manifest.output)
+  if (existingBody === undefined && localEdit) fail(`未找到可局部更新的 dist/${manifest.output}。`)
   let body, mathCss, title, lang
   if (existingBody && !fromMarkdown) {
-    body = existingBody[1]
+    body = existingBody
     mathCss = previous.match(/<style id="course-math-styles">([\s\S]*?)<\/style>/)?.[1] ?? ''
     title = previous.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? escape(manifest.title)
     const htmlNode = parseHtml(previous, { parseMode: 'html' }).children.find(node => node.tag === 'html')
-    lang = escape(htmlNode?.props.find(prop => prop.type === 6 && prop.name === 'lang')?.value?.content ?? manifest.lang)
+    const currentLang = htmlNode?.props.find(prop => prop.type === 6 && prop.name === 'lang')?.value?.content ?? manifest.lang
+    lang = escape(currentLang)
+    const styles = new Set()
+    const env = { courseTopic: topic, courseLang: currentLang, courseMathStyles: styles }
+    if (chapterPath) body = appendArticle(body, await renderChapter(await readFile(chapterPath, 'utf8'), env))
+    if (options['sync-outline']) body = syncOutline(body)
+    if (options['sync-math']) body = syncMath(body, await markdownRenderer(), env)
+    for (const id of options['sync-code'] ?? []) body = syncCode(body, id, await markdownRenderer(), env)
+    for (const style of styles) if (!mathCss.includes(style)) mathCss += (mathCss ? '\n' : '') + style
   } else {
     ;({ body, mathCss } = await importMarkdown(topic, manifest))
     title = escape(manifest.title)
     lang = escape(manifest.lang)
   }
-  const { js, css } = await getClientBundle(body)
-  if (previous) {
-    const backupRoot = path.join(root, 'internal', 'html-export-backups')
-    await mkdir(backupRoot, { recursive: true })
-    const backup = await mkdtemp(path.join(backupRoot, new Date().toISOString().replace(/[:.]/g, '-') + '-'))
-    await copyFile(target, path.join(backup, manifest.output))
-  }
+  const { js, css } = await getClientBundle(body, manifest.noteMath)
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
 <head>
@@ -283,8 +300,8 @@ for (const topic of topics) {
   <meta name="course-body-format" content="native-html-v1">
   <meta name="course-topic" content="${topic}">
   <title>${title}</title>
-  <style id="course-design-system">${css}</style>
-  <style id="course-math-styles">${mathCss}</style>
+  <style id="course-design-system">${escapeStyleEnd(css)}</style>
+  <style id="course-math-styles">${escapeStyleEnd(mathCss)}</style>
 </head>
 <body>
 <!-- 正文权威版本：直接编辑下方 HTML；默认重新导出保留这里的修改。 -->
@@ -296,6 +313,36 @@ ${body}
 </html>
 `
   assertStandaloneResources(html)
-  await writeFile(target, html)
+  if (html === previous) {
+    console.log(`Unchanged dist/${manifest.output}`)
+    continue
+  }
+  const routinePrefix = `refresh-${topic}--`
+  const routine = !fromMarkdown && !localEdit
+  await writeAtomic(target, html, async () => {
+    const current = await readFile(target, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (current !== previous) throw new Error(`构建期间文件已修改：${manifest.output}`)
+    if (previous !== undefined) {
+      await mkdir(backupRoot, { recursive: true })
+      const backup = await mkdtemp(path.join(backupRoot, (routine ? routinePrefix : '') + new Date().toISOString().replace(/[:.]/g, '-') + '-'))
+      await writeFile(path.join(backup, manifest.output), previous)
+      if (await readFile(target, 'utf8') !== previous) throw new Error(`备份期间文件已修改：${manifest.output}`)
+    }
+  })
+  if (previous !== undefined && routine && manifest.resourceBackupLimit) {
+    const directories = await readdir(backupRoot, { withFileTypes: true })
+    const old = directories
+      .filter(entry => entry.isDirectory() && entry.name.startsWith(routinePrefix))
+      .map(entry => entry.name).sort().reverse().slice(manifest.resourceBackupLimit)
+    for (const name of old) {
+      const directory = path.join(backupRoot, name)
+      const files = await readdir(directory, { withFileTypes: true })
+      if (files.length !== 1 || files[0].name !== manifest.output || !files[0].isFile()) continue
+      await unlink(path.join(directory, manifest.output))
+      await rmdir(directory)
+    }
+  }
   console.log(`Built dist/${manifest.output} (${Buffer.byteLength(html)} bytes; ${existingBody && !fromMarkdown ? 'preserved editable HTML body' : 'imported Markdown to native HTML'})`)
 }

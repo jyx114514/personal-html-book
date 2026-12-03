@@ -6,6 +6,7 @@ export const annotationMessages = {
     colors: ['黄色', '青绿色', '橙色', '蓝色'], color: '批注颜色', done: '完成', edit: '编辑', remove: '删除', jump: '定位原文',
     empty: '还没有批注。选中文字即可划线或写笔记。', search: '搜索原文或笔记', searchToggle: '搜索批注', allColors: '所有颜色', all: '全部', mine: '我的笔记', marks: '划线',
     noMatches: '这个分类下没有内容。', onlyHighlight: '划线', myNote: '我的笔记', missing: '原文已修改，暂时无法定位；笔记仍然保留。',
+    rebind: '重新绑定到选区', rebindPrompt: '请选中需要绑定的正文，再点击选区工具条上的「重新绑定到选区」。', rebound: '已将原批注绑定到新选区。',
     editor: '编辑笔记', text: '笔记内容', placeholder: '写下你的理解、疑问或联想…', auto: '自动保存 · Esc 收起', format: '支持 **粗体** · $公式$ · $$独立公式$$', preview: '笔记预览',
     saved: '已保存到本浏览器', memory: '浏览器存储不可用、已满或数据损坏，当前修改仅保留在本页，请导出 JSON 备份。',
     help: '笔记保存在此浏览器。移动 HTML、清理浏览器数据或换设备前，请导出 JSON；在对应教材中导入即可恢复。',
@@ -22,6 +23,7 @@ export const annotationMessages = {
     colors: ['Yellow', 'Teal', 'Orange', 'Blue'], color: 'Annotation color', done: 'Done', edit: 'Edit', remove: 'Delete', jump: 'Go to quote',
     empty: 'No annotations yet. Select text to mark it or write a note.', search: 'Search quotes or notes', searchToggle: 'Search annotations', allColors: 'All colors', all: 'All', mine: 'My notes', marks: 'Highlights',
     noMatches: 'Nothing in this category.', onlyHighlight: 'Highlight', myNote: 'My note', missing: 'The text has changed and cannot be located. Your note is retained.',
+    rebind: 'Reattach to selection', rebindPrompt: 'Select the new passage and choose Reattach to selection in the selection toolbar.', rebound: 'Annotation reattached to the new selection.',
     editor: 'Edit note', text: 'Note text', placeholder: 'Your understanding, questions, or connections…', auto: 'Autosaved · Esc to close', format: 'Supports **bold** · $math$ · $$display math$$', preview: 'Note preview',
     saved: 'Saved in this browser', memory: 'Browser storage is unavailable or full, or its data is damaged. Changes are only in this page; export a JSON backup.',
     help: 'Notes stay in this browser. Export JSON before moving the HTML, clearing browser data, or switching devices. Import it into the same textbook to restore notes.',
@@ -48,12 +50,13 @@ export function button(text: string, action: () => void) {
   node.addEventListener('click', action)
   return node
 }
-type IconName = 'highlight' | 'underline' | 'note' | 'copy' | 'close' | 'more' | 'search' | 'done'
+type IconName = 'highlight' | 'underline' | 'note' | 'pencil' | 'copy' | 'close' | 'more' | 'search' | 'done'
 export function icon(name: IconName) {
   const paths: Record<IconName, string> = {
     highlight: 'm4 11 7-7 4 4-7 7H4v-4Zm5-5 4 4M3 17h7',
     underline: 'M5 3v6a4 4 0 0 0 8 0V3M3 17h12',
     note: 'M4 3h10v12H4zM7 7h4M7 10h4M7 13h2',
+    pencil: 'M3.5 14.5l1-4 7.75-7.75a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L7.5 13.5l-4 1ZM11 4l3 3M4.5 10.5l3 3',
     copy: 'M7 6h8v10H7zM4 12H3V2h8v1',
     close: 'm4 4 10 10M14 4 4 14',
     more: 'M3 9h.1M9 9h.1M15 9h.1',
@@ -65,6 +68,13 @@ export function icon(name: IconName) {
   svg.setAttribute('aria-hidden', 'true')
   const path = document.createElementNS(svg.namespaceURI, 'path')
   path.setAttribute('d', paths[name])
+  if (name === 'pencil') {
+    path.setAttribute('fill', 'none')
+    path.setAttribute('stroke', 'currentColor')
+    path.setAttribute('stroke-width', '1.3')
+    path.setAttribute('stroke-linecap', 'round')
+    path.setAttribute('stroke-linejoin', 'round')
+  }
   svg.append(path)
   return svg
 }

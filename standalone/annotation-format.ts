@@ -1,7 +1,8 @@
 import { tokenizeNote, type NoteToken } from './annotation-format-model'
-import { renderNoteMath } from './annotation-math.mjs'
 
-export function formatNote(source: string) {
+export type NoteMathRenderer = (tex: string, display: boolean) => HTMLElement | null
+
+export function formatNote(source: string, renderMath?: NoteMathRenderer) {
   const content = document.createElement('div')
   content.className = 'course-note-text'
   function append(parent: HTMLElement, tokens: NoteToken[]) {
@@ -12,7 +13,7 @@ export function formatNote(source: string) {
       } else if (token.type === 'code') {
         const code = document.createElement('code'); code.textContent = token.value; parent.append(code)
       } else {
-        const math = renderNoteMath(token.value, token.display)
+        const math = renderMath?.(token.value, token.display)
         if (!math) { parent.append(document.createTextNode(token.source)); continue }
         const wrap = document.createElement('span')
         wrap.className = `course-note-math${token.display ? ' is-display' : ''}`

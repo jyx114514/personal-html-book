@@ -55,13 +55,21 @@ pnpm run build:standalone --all
 
 # Explicitly re-import from Markdown, replacing the body (old file is backed up)
 pnpm run build:standalone my-topic --from-markdown
+
+# Append a Markdown chapter and update the static outline
+pnpm run append:standalone my-topic chapter.md
+
+# Refresh the outline, formulas or a selected block
+pnpm run build:standalone my-topic --sync-outline
+pnpm run build:standalone my-topic --sync-math
+pnpm run build:standalone my-topic --sync-code code-example
 ```
 
 With no topic or with `--all`, the exporter only processes topics already in `dist/`; an empty directory prompts you to prepare local data and exits with a non-zero code. The first build must name a prepared topic explicitly.
 
 `dist/<topic>.html` is the **single source of truth for the body**. Edit titles, paragraphs, lists, tables, code, and references directly, save, and refresh the browser. Keep exactly one ordered pair of `<!-- course:body:start -->` / `<!-- course:body:end -->` markers. Empty existing files or missing, duplicated, or reversed markers stop the build without overwriting. A default re-export preserves the body; `--from-markdown` replaces it and backs the old file up to `internal/html-export-backups/`.
 
-After changing a formula's `data-tex`, regenerate the static SVG/MathML as well; editing the TeX alone does not refresh the rendered formula.
+After changing `data-tex`, run `--sync-math` to refresh the corresponding MathJax SVG and assistive MathML. The first sync of a legacy formula checks its static rendering and records a source fingerprint. For code, give the block or its container a unique ID and a `language-*` class, then run `--sync-code <id>` to regenerate its Shiki tokens. The command reports custom tags or styles inside the code and keeps the original file.
 
 The standalone body fills the available width beside the outline, with horizontal padding ranging from 24 to 64px according to the viewport, avoiding the former fixed 850px cap on wide screens. Opening the notes panel reserves its own space; viewports of 800px or less keep the collapsible top outline. Default repacking refreshes this shared layout while preserving the body, fonts, colors and visual system.
 
@@ -71,9 +79,9 @@ Standalone HTML supports both highlighted code blocks and `.code` / `.code-bar` 
 
 Standalone HTML prints code blocks with a light background and border and hides copy buttons.
 
-The outline keeps its fixed left desktop layout and collapsible top navigation on narrow screens, nesting body headings from H2 through H6. Parent headings remain links; arrows or the keyboard expand their subsections. Newly exported outlines use native `details`, which work with JavaScript disabled. Headings inside experiment containers are excluded; mark custom experiments with `data-course-outline="exclude"`. Give manually authored HTML headings stable, unique `id` values. Resource refresh preserves the existing body, while the runtime enhances historical flat outlines with subsections.
+The outline keeps its fixed left desktop layout and collapsible top navigation on narrow screens, nesting body headings from H2 through H6. Parent headings remain links; arrows or the keyboard expand their subsections. Newly exported outlines use native `details`, which work with JavaScript disabled. Headings inside experiment containers are excluded; mark custom experiments with `data-course-outline="exclude"`. Give manually authored HTML headings stable, unique `id` values. Resource refresh preserves the existing body, while the runtime enhances historical flat outlines with subsections. With JavaScript enabled, use the search field at the top of the outline to filter chapters.
 
-Manually revised HTML remains the single source of truth. When appending later, read the current file and insert new content only at the end of the existing `<article>`, before `</article>`; leave existing body text and manual revisions untouched — no reformatting, no rebuild from old Markdown. New anchors must avoid every existing id, and the outline only gains new entries. Earlier sections stay untouched unless you explicitly ask to revise them. Historical backups are for traceability only; verification is based on the current HTML and does not require byte equality with old backups.
+Use `append:standalone` to add the rendered Markdown before `</article>` in the current HTML. The exporter resolves new ID collisions and updates internal references in the fragment, then refreshes the static outline. After manually appending content or editing a heading, use `--sync-outline`. Verify the current HTML.
 
 Manually added `<span>` elements, including nesting, anchors, `class`, `style`, `data-*`, and color emphasis, belong to the body. Updates must not unwrap them, delete them, or remove attributes to enforce the shared visual style. Stop and report unclosed tags instead of deleting them and keeping only their text. One-off update scripts must compare the current file with their authoring baseline and stop if it is stale rather than writing an old snapshot back. Verification compares HTML outside the intended edit and checks that manual emphasis remains with JavaScript enabled and disabled.
 
@@ -162,7 +170,9 @@ Reselecting the complete marked range at the same location shows its existing co
 
 Notes appear below their paragraphs on every screen, expanded by default, with a paragraph note pin to collapse them. Notes on the same paragraph are grouped together, reserving room before the following text. Editing happens inside the card and saves automatically after a pause. Clicking outside, Escape, or Ctrl/⌘+Enter finishes editing. Autosave preserves the caret, empty notes become plain marks, and marks without notes do not occupy the paragraph note area.
 
-Notes support `**bold**`, inline formulas such as `$E=mc^2$`, display formulas such as `$$\sum_{i=1}^{n}x_i$$`, and literal code in backticks. The editor keeps the original syntax and previews it; paragraph notes and the overview use the same renderer. JSON and Markdown exports retain Markdown and TeX source. Incomplete or unsupported formulas remain visible as source; HTML, link, and image syntax is not executed. The existing MathJax dependency supplies offline rendering with scripts, glyphs, and its license embedded. Only base and AMS math packages are enabled, with [formula links and styles filtered](https://docs.mathjax.org/en/v3.2/options/safe.html).
+Notes support `**bold**`, inline formulas such as `$E=mc^2, display formulas such as `$\sum_{i=1}^{n}x_i$`, and literal code in backticks. The editor keeps the original syntax and previews it; paragraph notes and the overview use the same renderer. JSON and Markdown exports retain Markdown and TeX source. Incomplete or unsupported formulas remain visible as source; HTML, link, and image syntax is not executed. The existing MathJax dependency supplies offline rendering with scripts, glyphs, and its license embedded. Only base and AMS math packages are enabled, with [formula links and styles filtered](https://docs.mathjax.org/en/v3.2/options/safe.html).
+
+The manifest's `noteMath` defaults to `"auto"` and bundles MathJax for notes when the body has formulas. Set it to `true` to enable note formulas in a book without formulas. With `false`, notes display and export TeX source, and static formulas in the body remain readable.
 
 The “Notes” panel groups annotations by section for review, with All / My notes / Highlights, search, color filtering, quote navigation, and editing inside cards. Import, export, undo, and storage guidance are under “More actions”. The mobile overview uses a closable drawer.
 
@@ -170,7 +180,7 @@ Each textbook allows up to 2000 active annotations, counting both marks and note
 
 Annotations stay in the current browser. Use “More actions” to export or import a JSON backup, or to export Markdown. Export saves current input first, and import merges records for the same textbook. The menu shows estimated annotation storage accessible to the current page and when this book last started a JSON export. Export JSON and confirm it was saved before moving or renaming the HTML, clearing browser data, or switching devices. The browser determines the storage scope for `file://`. You can still export notes from the current page if storage fails.
 
-Use “More actions” to switch temporarily to Light, Dark or System. Reloading the page or disabling JavaScript uses the system preference.
+Use the reader toolbar to open References, Notes, or the theme selector. The browser stores the theme choice and the System option follows live system changes. With JavaScript disabled the page follows the system. To move an annotation whose original quote is missing, choose “Reattach to selection”, select the replacement passage, and confirm in the selection toolbar.
 
 The exporter adds a stable textbook identity. Default repackaging preserves the body and keeps that identity for notes. Anchors store the quoted text and surrounding context: inserting text before a quote triggers relocation. Missing or ambiguous quotes stay in the list with an explicit message rather than guessing a new location. JSON from another textbook is rejected. Default `build:standalone <topic>` adds annotation support to existing books.
 

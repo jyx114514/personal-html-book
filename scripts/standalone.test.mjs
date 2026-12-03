@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { assertStandaloneResources } from './standalone-validation.mjs'
 import { extractDiagramExample, extractInteractionScript } from './verification-inputs.mjs'
+import { escapeStyleEnd } from './html-utils.mjs'
 
 // Markdown rendering normalizes CRLF to LF; retain every other SVG character.
 const normalizeLineEndings = text => text.replace(/\r\n/g, '\n')
@@ -26,14 +27,18 @@ test('runtime bundles include only the current labs, Gene viewers and animations
     computer: '<ComputerLab mode="bits" />',
     gradient: '<GradientDemo />',
     mixed: '<OmicsLab mode="tpm" />\n\n<ComputerLab mode="bits" />\n\n<GradientDemo />',
+    'note-math-on': '',
+    'note-math-auto': '$x^2$',
+    'note-math-off': '$x^2$',
   }
   for (const [topic, component] of Object.entries(topics)) {
     const source = path.join(fixture, 'content', topic)
     await mkdir(source, { recursive: true })
-    await writeFile(path.join(source, 'manifest.json'), JSON.stringify({ topic, title: topic, output: `${topic}.html`, chapters: ['one.md'] }))
+    const noteMath = topic === 'note-math-on' ? true : topic === 'note-math-off' ? false : undefined
+    await writeFile(path.join(source, 'manifest.json'), JSON.stringify({ topic, title: topic, output: `${topic}.html`, chapters: ['one.md'], noteMath }))
     await writeFile(path.join(source, 'one.md'), `## ${topic}\n\nEditable static paragraph.\n\n${component}\n`)
   }
-  const build = (...topics) => execFileSync(process.execPath, ['scripts/build-standalone.mjs', ...topics], { cwd: fixture, stdio: 'pipe' })
+  const build = (...topics) => execFileSync(process.execPath, ['scripts/build-standalone.mjs', ...topics], { cwd: fixture, encoding: 'utf8', stdio: 'pipe' })
   build(...Object.keys(topics))
   const documents = Object.fromEntries(await Promise.all(Object.keys(topics).map(async topic => [topic, await readFile(path.join(fixture, 'dist', `${topic}.html`), 'utf8')])))
   const scripts = Object.fromEntries(Object.entries(documents).map(([topic, html]) => [topic, extractInteractionScript(html)]))
@@ -48,12 +53,15 @@ test('runtime bundles include only the current labs, Gene viewers and animations
     assert.equal(script.includes('data-gene-copy-fallback'), hasGene, `${topic} Gene viewer script`)
     assert.equal(styles(documents[topic]).includes('--gene-map-zoom'), hasGene, `${topic} Gene viewer styles`)
     assert.equal(script.includes('data-course-animation-reset'), ['diagrams', 'gene-diagrams'].includes(topic), `${topic} animation script`)
+    assert.equal(script.includes('Copyright (c) 2017-2022 The MathJax Consortium'), ['note-math-on', 'note-math-auto'].includes(topic), `${topic} note MathJax`)
   }
   assert.equal(scripts.native, scripts['native-again'], 'Equal component sets should share identical runtime bundles')
   assert.doesNotMatch(scripts.native, /__vueParentComponent/)
-  // Shared reader tools are present in every book; compare the omitted experiment payload.
-  // Both now include the offline TeX engine for reader-authored notes.
-  assert.ok(Buffer.byteLength(scripts.native) < 2_000_000, 'Shared reading and formula tools exceeded the offline runtime budget')
+  assert.ok(Buffer.byteLength(documents.native) < 110_000, 'Plain textbooks must omit MathJax and the experiment runtime')
+  t.diagnostic(JSON.stringify({ plainHtmlBytes: Buffer.byteLength(documents.native) }))
+  assert.match(documents['note-math-off'], /<mjx-container\b/)
+  assert.equal(scripts['note-math-off'], scripts.native)
+  assert.equal(scripts['note-math-auto'], scripts['note-math-on'])
   assert.ok(Buffer.byteLength(scripts.mixed) - Buffer.byteLength(scripts.native) > 60_000, 'Experiment-free output must omit the experiment payload')
   t.diagnostic(JSON.stringify({ runtimeBytes: Object.fromEntries(Object.entries(scripts).map(([topic, script]) => [topic, Buffer.byteLength(script)])) }))
   assert.doesNotMatch(styles(documents.native), /data-v-/)
@@ -63,7 +71,7 @@ test('runtime bundles include only the current labs, Gene viewers and animations
     .replace('data-course-component="OmicsLab"', 'DATA-COURSE-COMPONENT="Omics&#76;ab"')
   const edited = documents.native.replace('</article>', islandContent + '</article>')
   await writeFile(target, edited)
-  build('native')
+  assert.match(build('native'), /Reused standalone client: OmicsLab/)
   const repacked = await readFile(target, 'utf8')
   assert.equal(body(repacked), body(edited))
   assert.equal(extractInteractionScript(repacked), scripts.omics, 'Adding an island directly in HTML must add its runtime')
@@ -83,6 +91,14 @@ test('runtime bundles include only the current labs, Gene viewers and animations
   assert.equal(body(withoutIsland), body(documents.native))
   assert.equal(extractInteractionScript(withoutIsland), scripts.native, 'Removing islands must also remove their runtimes')
   assert.equal(styles(withoutIsland), styles(documents.native))
+  const backupDir = path.join(fixture, 'internal/html-export-backups')
+  const before = await readdir(backupDir)
+  assert.match(build('native'), /Unchanged dist\/native.html/)
+  assert.deepEqual(await readdir(backupDir), before, 'An unchanged export must not produce a backup')
+  const runtimePath = path.join(fixture, 'standalone/main.ts')
+  await writeFile(runtimePath, (await readFile(runtimePath, 'utf8')) + '\nconsole.info("cache invalidation fixture")\n')
+  assert.doesNotMatch(build('native'), /Reused standalone client:/)
+  assert.match(extractInteractionScript(await readFile(target, 'utf8')), /cache invalidation fixture/)
 })
 
 test('resource validation rejects external HTML/CSS resources regardless of quoting', () => {
@@ -116,6 +132,59 @@ test('resource validation rejects external HTML/CSS resources regardless of quot
     <style>p{filter:url(#filter)}</style>
     <pre>&lt;img src="example.png"&gt;</pre>
     <script>const sample = '<img src="example.png">';</script>`)
+  const style = escapeStyleEnd('.label{content:"</StYlE><img src=remote>"}')
+  assert.doesNotMatch(style, /<\/style/i)
+  assertStandaloneResources(`<style>${style}</style>`)
+})
+
+test('local standalone edits preserve authored markup and update only the selected static content', async t => {
+  const { fixture, cleanup } = await createFixture()
+  t.after(cleanup)
+  const source = path.join(fixture, 'content/edited')
+  const target = path.join(fixture, 'dist/edited.html')
+  const chapter = path.join(source, 'append.md')
+  const manual = '<p id="manual">Keep <span style="color: red" data-author="yes"><em>these bytes</em></span>.</p>'
+  await mkdir(source, { recursive: true })
+  await writeFile(path.join(source, 'manifest.json'), JSON.stringify({ topic: 'edited', title: 'Edited', output: 'edited.html', chapters: ['one.md'], noteMath: false, resourceBackupLimit: 1 }))
+  await writeFile(path.join(source, 'one.md'), `## Summary\n\n${manual}\n\n$x^2$ then $x^3$.\n\n<div id="example-code" class="language-js"><pre><code>const value = 2;</code></pre></div>\n\n<p id="tag">A second anchor.</p>`)
+  await writeFile(chapter, '## Summary\n\n[See this chapter](#summary).\n\n<p id="tag">New tag.</p>\n\n[See the tag](#tag).')
+  const build = (...args) => execFileSync(process.execPath, ['scripts/build-standalone.mjs', ...args], { cwd: fixture, encoding: 'utf8', stdio: 'pipe' })
+  build('edited')
+  const original = await readFile(target, 'utf8')
+  const article = html => html.match(/<article class="vp-doc">([\s\S]*?)<\/article>/)[1]
+  build('--append', 'edited', chapter)
+  const appended = await readFile(target, 'utf8')
+  assert.ok(article(appended).startsWith(article(original)))
+  assert.match(appended, /<h2 id="summary-2"/)
+  assert.match(appended, /href="#tag-2">See the tag/)
+  assert.match(appended, /<nav[^>]*>[\s\S]*href="#summary-2"[\s\S]*<\/nav>/)
+  const changed = appended.replace(/(<h2 id="summary"[^>]*>)Summary/, '$1Renamed').replace('data-tex="x^2"', 'data-tex="x^4"')
+  await writeFile(target, changed)
+  build('edited', '--sync-outline', '--sync-math', '--sync-code', 'example-code')
+  const updated = await readFile(target, 'utf8')
+  assert.match(updated, /<a href="#summary">Renamed<\/a>/)
+  assert.ok(updated.includes(manual))
+  const formulas = html => Array.from(article(html).matchAll(/<mjx-container\b[\s\S]*?<\/mjx-container>/g), match => match[0])
+  assert.notEqual(formulas(updated)[0], formulas(changed)[0])
+  assert.equal(formulas(updated)[1], formulas(changed)[1], 'The other formula must be byte-identical')
+  assert.match(article(updated), /id="example-code"[\s\S]*?--shiki-/)
+  const editableParts = html => article(html).replace(/<mjx-container\b[\s\S]*?<\/mjx-container>/, '')
+    .replace(/<pre><code>[\s\S]*?<\/code><\/pre>/, '')
+  assert.equal(editableParts(updated), editableParts(changed))
+  assert.match(build('edited', '--sync-math', '--sync-code', 'example-code'), /Unchanged dist\/edited.html/)
+  const custom = updated.replace(/(<pre><code>)/, '$1<span data-editor="keep">custom</span>')
+  await writeFile(target, custom)
+  assert.throws(() => build('edited', '--sync-code', 'example-code'), error => /人工标签或样式/.test(String(error.stderr)))
+  assert.equal(await readFile(target, 'utf8'), custom)
+  const backupRoot = path.join(fixture, 'internal/html-export-backups')
+  const editBackups = await readdir(backupRoot)
+  for (const marker of ['First', 'Second']) {
+    await writeFile(target, updated.replace('</head>', `<!-- ${marker} -->\n</head>`))
+    build('edited')
+  }
+  const saved = await readdir(backupRoot)
+  assert.equal(saved.filter(name => name.startsWith('refresh-edited--')).length, 1)
+  assert.ok(editBackups.every(name => saved.includes(name)), 'A refresh limit must not delete targeted-edit backups')
 })
 
 test('native SVG import preserves the complete example with LF and CRLF source files', async t => {
@@ -155,7 +224,7 @@ test('real exporter assigns book-wide anchors and preserves human revisions and 
   assert.ok(normalizeLineEndings(original).includes(normalizeLineEndings(diagram)), 'Exporter must preserve the documented native SVG example (apart from CRLF/LF normalization)')
   assert.match(original, /data-course-animation-controls hidden/)
   assert.throws(() => execFileSync(process.execPath, ['scripts/verify-native-html.mjs', '.'], { cwd: fixture, stdio: 'pipe' }), error => /直接包含 playwright\/ 的 node_modules 目录/.test(String(error.stderr)))
-  assert.equal([...original.matchAll(/<mjx-container data-tex=/g)].length, 3, 'Every inline and block formula needs source TeX')
+  assert.equal([...original.matchAll(/<mjx-container\b[^>]* data-tex=/g)].length, 3, 'Every inline and block formula needs source TeX')
   assert.match(original, /data-tex="x &lt; y\n"/)
   assert.equal([...original.matchAll(/<mjx-container\b/g)].length, 3)
   assert.match(original, /<html lang="zh-CN">/)
@@ -219,7 +288,7 @@ test('real exporter assigns book-wide anchors and preserves human revisions and 
   }
   await writeFile(target, beforeMalformed)
   const backups = await readdir(path.join(fixture, 'internal/html-export-backups'))
-  assert.ok(backups.length >= 4)
+  assert.ok(backups.includes('legacy'))
   for (const [args, message] of [[['../escape'], /Invalid topic/], [['missing'], /manifest.json/], [['--unknown'], /Unknown option/]]) {
     assert.throws(() => build(...args), error => message.test(String(error.stderr)))
   }

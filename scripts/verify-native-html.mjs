@@ -3,20 +3,36 @@ import { execFileSync } from 'node:child_process'
 import { readFile, writeFile, mkdir, copyFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import { createFixture } from './test-fixture.mjs'
 import { browserRuntime, launchBrowser } from './browser-runtime.mjs'
 import { extractInteractionScript, parsePrivateTerms, assertNoPrivateReferences, assertNativeStructure } from './verification-inputs.mjs'
+import { extractBody } from './html-utils.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 function fail(message) { console.error('浏览器验收失败：' + message); process.exit(1) }
-let forbidden
-try { forbidden = parsePrivateTerms(process.env.COURSE_PRIVATE_TERMS) } catch (error) { fail(error.message) }
+let forbidden, options, moduleDirectory
+try {
+  forbidden = parsePrivateTerms(process.env.COURSE_PRIVATE_TERMS)
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+    topic: { type: 'string' }, browser: { type: 'string' }, 'playwright-dir': { type: 'string' },
+  } })
+  if (positionals.length > 1 || (values['playwright-dir'] && positionals.length)) throw new Error('请仅提供一个 Playwright 依赖目录。')
+  if (values.topic !== undefined && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(values.topic)) throw new Error('Invalid --topic: ' + values.topic)
+  options = values
+  moduleDirectory = values['playwright-dir'] ?? positionals[0]
+} catch (error) { fail(error.message) }
 let names
 try { names = (await readdir(path.join(root, 'dist'))).filter(name => name.endsWith('.html')) }
 catch (error) { if (error.code === 'ENOENT') fail('未找到 dist/；请先构建至少一个独立 HTML。'); throw error }
 if (!names.length) fail('dist/ 中没有 HTML；请先构建教材。')
+if (options.topic) {
+  const name = `${options.topic}.html`
+  if (!names.includes(name)) fail(`未找到 dist/${name}。`)
+  names = [name]
+}
 let runtime
-try { runtime = browserRuntime(process.argv[2]) } catch (error) { fail(error.message) }
+try { runtime = browserRuntime(moduleDirectory, options.browser) } catch (error) { fail(error.message) }
 const directory = path.join(root, 'internal/native-html-test')
 await mkdir(directory, { recursive: true })
 let browser
@@ -24,11 +40,6 @@ try { browser = await launchBrowser(runtime) } catch (error) { fail(error.messag
 let fixture, cleanup
 try { ({ fixture, cleanup } = await createFixture()) } catch (error) { await browser.close(); throw error }
 const report = { browser: `${runtime.browserName} ${browser.version()}`, offline: true, topics: [] }
-const extractBody = html => {
-  const match = html.match(/<!-- course:body:start -->(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<!-- course:body:end -->/)
-  assert.ok(match, 'Missing editable body markers')
-  return match[1]
-}
 const normalize = text => text.replace(/\s|\u200b/g, '')
 const readableArticleText = page => page.locator('article').evaluate(article => {
   // Animation/viewer controls are progressively revealed UI; static diagrams,
@@ -47,7 +58,7 @@ try {
     const original = await readFile(originalPath, 'utf8')
     assertNativeStructure(original, name)
     const js = extractInteractionScript(original, name)
-    assert.ok(extractBody(original) !== undefined, 'Missing editable body markers')
+    extractBody(original, name)
     const manifest = JSON.parse(await readFile(path.join(root, 'content', topic, 'manifest.json'), 'utf8'))
     const validation = { minBodyLength: 1, minFormulas: 0, ...(manifest.validation ?? {}) }
     for (const key of ['minBodyLength', 'minFormulas']) assert.ok(Number.isInteger(validation[key]) && validation[key] >= 0, 'Invalid validation threshold: ' + key)

@@ -13,7 +13,7 @@ export async function createFixture() {
     await rm(fixture, { recursive: true, force: true })
   }
   try {
-    for (const entry of ['scripts', 'standalone', 'docs/.vitepress/theme', 'docs/.vitepress/config.mts', 'package.json']) await cp(path.join(root, entry), path.join(fixture, entry), { recursive: true })
+    for (const entry of ['scripts', 'standalone', 'docs/.vitepress/theme', 'docs/.vitepress/config.mts', 'package.json', 'pnpm-lock.yaml']) await cp(path.join(root, entry), path.join(fixture, entry), { recursive: true })
     await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
     linked = true
     return { fixture, cleanup }

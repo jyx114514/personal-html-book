@@ -1,9 +1,8 @@
 import { createRequire } from 'node:module'
+import { parseHtml } from './html-utils.mjs'
 
 // Reuse the parsers already shipped with Vue and Vite; no browser or extra install.
-const vueRequire = createRequire(import.meta.resolve('vue/compiler-sfc'))
 const viteRequire = createRequire(import.meta.resolve('vite'))
-const { parse: parseHtml } = vueRequire('@vue/compiler-dom')
 const postcss = viteRequire('postcss')
 
 function assertInline(value, location) {

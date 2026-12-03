@@ -1,20 +1,15 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { outlineExcludedClasses } from '../docs/.vitepress/theme/outline-model.mjs'
-
-const require = createRequire(import.meta.resolve('vue/compiler-sfc'))
-const { parse } = require('@vue/compiler-dom')
+import { parseHtml, descendants, attribute } from './html-utils.mjs'
 
 function parseDocument(html, source) {
-  try { return parse(html, { parseMode: 'html' }) }
+  try { return parseHtml(html) }
   catch { throw new Error(`${source}：HTML 结构无法解析，请检查标签是否完整闭合。`) }
 }
 function elements(html, source) {
   const tree = parseDocument(html, source)
-  const collect = node => (node.children ?? []).flatMap(child => [child, ...collect(child)])
-  return collect(tree).filter(node => node.type === 1)
+  return descendants(tree).filter(node => node.type === 1)
 }
-const attribute = (node, name) => node.props.find(prop => prop.type === 6 && prop.name.toLowerCase() === name)
 
 export function assertNativeStructure(html, source = '独立 HTML') {
   const nodes = elements(html, source)

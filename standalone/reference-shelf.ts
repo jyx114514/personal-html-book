@@ -20,7 +20,7 @@ const messages = {
   },
 }
 
-export function mountReferenceShelf(scope: ParentNode) {
+export function mountReferenceShelf(scope: ParentNode, toolbar: HTMLElement) {
   const article = scope.querySelector<HTMLElement>('article.vp-doc')
   if (!article || document.querySelector('.course-reference-ui')) return
   const ui = messages[/^zh(?:-|$)/i.test(document.documentElement.lang) ? 'zh' : 'en']
@@ -81,11 +81,13 @@ export function mountReferenceShelf(scope: ParentNode) {
   handle.draggable = true
   handle.hidden = true
   panel.append(header, help, empty, list, footer, status)
-  root.append(toggle, panel, handle)
+  toolbar.append(toggle)
+  root.append(panel, handle)
   document.body.append(root)
 
   let current: Element | null = null
   let dragging: Element | null = null
+  let handleFrame = 0
   let serial = 0
   const cards = new Map<Element, HTMLElement>()
 
@@ -118,11 +120,16 @@ export function mountReferenceShelf(scope: ParentNode) {
     if (!current || !wide.matches || dragging) { handle.hidden = true; return }
     const rect = current.getBoundingClientRect()
     handle.hidden = rect.bottom < 60 || rect.top > innerHeight - 36
+    if (handle.hidden) return
     // 代码工具栏右侧已有复制按钮，挂起手柄放在它左边，避免挡住复制。
     const copy = current.querySelector('button.copy')?.getBoundingClientRect()
     const right = copy?.left ?? rect.right
     handle.style.top = `${Math.max(56, Math.min(rect.top, innerHeight - 36))}px`
     handle.style.left = `${Math.max(260, Math.min(right - handle.offsetWidth - 8, innerWidth - 70))}px`
+  }
+  function scheduleHandlePosition() {
+    if (!current || handleFrame) return
+    handleFrame = requestAnimationFrame(() => { handleFrame = 0; positionHandle() })
   }
 
   function pin(source: Element) {
@@ -201,7 +208,9 @@ export function mountReferenceShelf(scope: ParentNode) {
   article.addEventListener('pointermove', event => {
     if (dragging) return
     const target = event.target instanceof Element ? event.target : null
-    current = sourceBlock(target)
+    const next = sourceBlock(target)
+    if (next === current) return
+    current = next
     positionHandle()
   })
   document.addEventListener('pointermove', event => {
@@ -243,14 +252,14 @@ export function mountReferenceShelf(scope: ParentNode) {
   document.addEventListener('dragend', finishDrag)
   document.addEventListener('course:notes-open', () => setOpen(false))
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && root.contains(document.activeElement)) { setOpen(false); toggle.focus() }
+    if (event.key === 'Escape' && !panel.hidden && (root.contains(document.activeElement) || document.activeElement === toggle)) { setOpen(false); toggle.focus() }
     if (!wide.matches || !event.ctrlKey || !event.altKey || event.key.toLowerCase() !== 'p') return
     const anchor = getSelection()?.anchorNode
     const source = sourceBlock(anchor instanceof Element ? anchor : anchor?.parentElement ?? null)
     if (source) { event.preventDefault(); pin(source) }
   })
-  window.addEventListener('scroll', positionHandle, { passive: true })
-  window.addEventListener('resize', positionHandle)
+  window.addEventListener('scroll', scheduleHandlePosition, { passive: true })
+  window.addEventListener('resize', scheduleHandlePosition)
   wide.addEventListener('change', () => {
     if (!wide.matches) { finishDrag(); setOpen(false) }
   })

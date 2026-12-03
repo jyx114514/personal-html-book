@@ -3,13 +3,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-export function browserRuntime(moduleDirectory = process.env.COURSE_PLAYWRIGHT_DIR || path.join(root, 'node_modules')) {
+export function browserRuntime(moduleDirectory = process.env.COURSE_PLAYWRIGHT_DIR || path.join(root, 'node_modules'),
+  channel = process.env.COURSE_BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chromium')) {
   const require = createRequire(path.join(root, 'package.json'))
   const playwrightPath = path.resolve(moduleDirectory, 'playwright')
   let chromium
   try { ({ chromium } = require(playwrightPath)) }
   catch (error) { throw new Error(`无法加载 ${playwrightPath}；运行 pnpm install --frozen-lockfile，或将 COURSE_PLAYWRIGHT_DIR 指向直接包含 playwright/ 的 node_modules 目录。${error.message}`) }
-  const channel = process.env.COURSE_BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chromium')
   if (!['msedge', 'chrome', 'chromium'].includes(channel)) throw new Error(`Invalid COURSE_BROWSER_CHANNEL: ${channel}`)
   return { chromium, launchOptions: { channel, headless: true }, browserName: { msedge: 'Microsoft Edge', chrome: 'Google Chrome', chromium: 'Chromium' }[channel] }
 }

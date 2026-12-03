@@ -44,6 +44,7 @@ pnpm run preview
 
 # 对已构建的当前独立 HTML 做交付验收
 pnpm run verify:html
+pnpm run verify:html --topic my-topic
 ```
 
 | 入口 | 覆盖范围 | 能证明什么 |
@@ -51,7 +52,7 @@ pnpm run verify:html
 | `verify:static` | 文档同步、类型、全范围 lint、模型自检、导出和网站隔离构建 | 静态检查与构建通过；尚未验证离线可用 |
 | `verify:browser` | 中英文外壳、SVG、阅读批注与 Gene 图谱夹具，真实断网 `file://`、请求监控、禁用 JS、交互、宽屏与窄屏 | 导出工作流的浏览器回归通过，不代表任意教材已达标 |
 | `verify` | 以上两层全部必过；缺浏览器即失败 | 工作流完整本地验收通过 |
-| `verify:html` | 本地 `dist/` 中全部当前 HTML 及清单，逐份复制隔离验收 | 报告中列出的当前教材通过自动交付检查；科学内容仍需审阅 |
+| `verify:html` | 本地 `dist/` 中全部当前 HTML 或 `--topic` 指定教材及其清单，逐份复制隔离验收 | 报告中列出的当前教材通过自动交付检查；科学内容仍需审阅 |
 
 <!-- readme-section: regression -->
 ### 回归覆盖
@@ -71,7 +72,9 @@ pnpm run verify:html
 - 添加实验时，在 `docs/.vitepress/theme/labs-registry.mjs` 注册组件名、合法 `mode` 和可选的自检脚本，组件使用 `components/<名称>.vue`。构建、网站注册和自检读取同一份配置。
 - 修改根目录 `SKILL.md` 后运行 `pnpm run sync:agents`。同步检查覆盖 AGENTS、Skill 副本及 README 和手册的中英文章节标记与可执行示例。语义由作者核对。仓库仅运行本地验收。
 - `verify:html` 的默认正文长度下限为 1，公式数下限为 0；可在主题清单的 `validation` 中设置 `minBodyLength` 和 `minFormulas`。额外私有标识通过本地 `COURSE_PRIVATE_TERMS` 传入非空字符串组成的 JSON 数组。缺少教材、清单或验收环境时检查失败。
-- 导出备份位于 `internal/html-export-backups/`，可在确认恢复点后人工归档。Git 忽略规则不撤回已跟踪或已公开的内容。需要停止跟踪时保留本地文件；重写历史须有私有备份和授权。
+- 导出仅在替换内容时备份旧 HTML，备份位于 `internal/html-export-backups/`。可选的 `resourceBackupLimit` 为正整数，仅限制该主题新建的普通资源刷新备份数。局部编辑、Markdown 覆盖及历史备份保留，可在确认恢复点后人工归档。
+- 客户端缓存位于 `.standalone/cache/`，按功能组合、共享源码和依赖版本复用。可删除缓存以重新打包。仓库文本统一使用 LF。
+- 验收可用 `--browser msedge`、`--browser chrome` 或 `--browser chromium` 指定浏览器通道。原有 Playwright 依赖目录参数仍可使用。
 
 <!-- readme-section: scope -->
 ## 仓库范围
@@ -85,6 +88,8 @@ pnpm run verify:html
 | 根目录 `example.html` 公开样式与交互预览 | 其他 HTML、个人教材与临时对比文件 |
 
 `content/` 仅提交 `README.md`；`docs/` 仅提交 `.vitepress/` 的配置和共享主题代码，缓存与构建结果除外。根目录 `example.html` 是明确保留的公开样式预览，复用当前共享资源；其他 HTML 文件均被忽略。不要使用 `git add -f` 把教材或网页加入此仓库。
+
+Git 忽略规则不撤回已跟踪或已公开的内容。需要停止跟踪时保留本地文件。重写历史须有私有备份和授权。
 
 **教材正文及本地主题数据需单独备份。** 工作流仓库不承担教材备份与恢复。
 

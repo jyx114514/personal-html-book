@@ -1,25 +1,23 @@
-import { noteColors, parseNoteFile, mergeNotes, maxNoteFileLength, type NoteFile, type ReadingNote, type QuoteAnchor, type NoteColor, type NoteStyle } from './annotation-model'
+import { noteColors, parseNoteFile, mergeNotes, type NoteFile, type ReadingNote, type QuoteAnchor, type NoteColor, type NoteStyle } from './annotation-model'
 import { selectionAnchor, noteForSelection, paintNotes } from './annotation-anchors'
 import { annotationMessages, element, button, iconButton, colorDots, penButtons, icon } from './annotation-ui'
 import { createNoteContext } from './annotation-layout'
-import { formatNote } from './annotation-format'
-import { noteMarkdown } from './annotation-format-model'
+import { formatNote as renderNote, type NoteMathRenderer } from './annotation-format'
+import { createAnnotationTransfer } from './annotation-transfer'
 import './annotations.css'
 
 type Origin = 'context' | 'panel'
 type History = { before: ReadingNote[]; changed: Set<string>; group?: string }
 
-export function mountAnnotations(scope: ParentNode) {
+export function mountAnnotations(scope: ParentNode, readerTools: HTMLElement, renderMath?: NoteMathRenderer) {
   const article = scope.querySelector<HTMLElement>('article.vp-doc')
   if (!article || document.querySelector('[data-course-annotations-ui]')) return
   const lang = document.documentElement.lang
   const ui = annotationMessages[/^zh(?:-|$)/i.test(lang) ? 'zh' : 'en']
+  const formatNote = (source: string) => renderNote(source, renderMath)
   const bookId = document.querySelector<HTMLMetaElement>('meta[name="course-topic"]')?.content || document.title
   const storagePrefix = 'course-annotations:v1:'
   const storageKey = storagePrefix + bookId
-  const backupKey = `${storageKey}:last-json-export`
-  let lastBackup = ''
-  try { lastBackup = localStorage.getItem(backupKey) ?? '' } catch { /* 本页仍可导出。 */ }
   let records: ReadingNote[] = [], storageFailed = false
   const readStored = () => { const raw = localStorage.getItem(storageKey); return raw ? parseNoteFile(raw, bookId).records : [] }
   try { records = readStored() } catch { storageFailed = true }
@@ -30,12 +28,13 @@ export function mountAnnotations(scope: ParentNode) {
   } catch { /* Preferences do not replace the note store. */ }
   const history: History[] = [], expanded = new Set<string>()
   let ranges = new Map<string, Range>(), pending: QuoteAnchor | null = null
+  let rebindId: string | null = null
   let editing: { id: string; origin: Origin; group: string } | null = null
   let editor: HTMLElement | null = null, draftTimer = 0, toastTimer = 0, filter = 'all'
   let focusAfterClose: HTMLElement | null = null
   const payload = (): NoteFile => ({ schema: 'course-annotations/v1', bookId, records })
   const root = element('div', '', 'course-notes-ui'); root.dataset.courseAnnotationsUi = ''
-  const toggle = iconButton(ui.notes, 'note', () => panel.open ? closePanel() : openPanel(), ui.toggle)
+  const toggle = iconButton(ui.notes, 'pencil', () => panel.open ? closePanel() : openPanel(), ui.toggle)
   toggle.className = 'course-notes-toggle'; toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'course-reading-notes')
   const panel = element('dialog', '', 'course-notes-panel'); panel.id = 'course-reading-notes'; panel.setAttribute('aria-label', ui.notes)
   const header = element('div', '', 'course-notes-header'), heading = element('h2', ui.annotations)
@@ -46,57 +45,16 @@ export function mountAnnotations(scope: ParentNode) {
   const menuBody = element('div', '', 'course-notes-menu-body'); menu.append(summary, menuBody)
   header.append(heading, statusDot, searchToggle, menu, iconButton(ui.close, 'close', closePanel))
   const storageHint = element('p', '', 'course-notes-storage'); storageHint.hidden = true; storageHint.setAttribute('role', 'status')
-  const help = element('p', location.protocol === 'file:' ? `${ui.help} ${ui.fileStorage}` : ui.help, 'course-notes-help')
-  const storageDetails = element('p', '', 'course-notes-storage-details')
-  const theme = element('select')
-  theme.append(new Option(ui.systemTheme, 'system'), new Option(ui.lightTheme, 'light'), new Option(ui.darkTheme, 'dark'))
-  const themeSetting = element('label', ui.theme, 'course-notes-theme')
-  themeSetting.append(theme)
-  theme.addEventListener('change', () => {
-    const html = document.documentElement
-    if (theme.value === 'system') delete html.dataset.courseTheme
-    else html.dataset.courseTheme = theme.value
-    html.classList.toggle('dark', theme.value === 'dark')
-  })
-  menu.addEventListener('toggle', () => { if (menu.open) updateStorageDetails() })
   const toast = element('div', '', 'course-notes-toast'); toast.hidden = true; toast.setAttribute('role', 'status'); toast.setAttribute('aria-live', 'polite')
-  const undo = button(ui.undo, undoLast), file = element('input')
-  file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true; file.setAttribute('aria-label', ui.import)
-  const download = (text: string, extension: string, type: string) => {
-    try {
-      const url = URL.createObjectURL(new Blob([text], { type })), link = element('a')
-      link.href = url; link.download = `${bookId.replace(/[^a-z0-9_-]/gi, '-').slice(0, 100) || 'textbook'}-notes.${extension}`
-      root.append(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-      return true
-    } catch { announce(ui.exportError, true); return false }
-  }
-  const escapeMarkdown = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  menuBody.append(
-    button(ui.markdown, () => {
-      flushEditor()
-      const lines = [`# ${escapeMarkdown(document.title)} — ${ui.notes}`, '']
-      for (const row of orderedNotes()) lines.push(`## ${ui[row.style]} · ${ui.colors[noteColors.indexOf(row.color)]}`, '', ...escapeMarkdown(row.anchor.exact).split('\n').map(line => '> ' + line), '', noteMarkdown(row.note), '')
-      download(lines.join('\n'), 'md', 'text/markdown;charset=utf-8')
-    }),
-    button(ui.json, () => {
-      flushEditor()
-      if (!download(JSON.stringify(payload(), null, 2), 'json', 'application/json')) return
-      lastBackup = new Date().toISOString()
-      try { localStorage.setItem(backupKey, lastBackup) } catch { /* 本页仍显示本次时间。 */ }
-      updateStorageDetails()
-    }),
-    button(ui.import, () => { flushEditor(); file.click() }), undo, themeSetting, help, storageDetails, file,
-  )
-  file.addEventListener('change', async () => {
-    const selected = file.files?.[0]
-    if (!selected) return
-    try {
-      if (selected.size > maxNoteFileLength) throw new Error('File too large')
-      const imported = parseNoteFile(await selected.text(), bookId)
-      if (change(mergeNotes(records, imported.records))) announce(storageFailed ? ui.memory : ui.imported, storageFailed)
-    } catch { announce(ui.invalid, true) }
-    file.value = ''
+  const undo = button(ui.undo, undoLast)
+  const transfer = createAnnotationTransfer({
+    root, ui, lang, storagePrefix, storageKey, payload, orderedNotes, flushEditor, announce,
+    importNotes(imported) {
+      if (change(mergeNotes(records, imported))) announce(storageFailed ? ui.memory : ui.imported, storageFailed)
+    },
   })
+  menu.addEventListener('toggle', () => { if (menu.open) transfer.updateStorageDetails() })
+  menuBody.append(transfer.markdownButton, transfer.jsonButton, transfer.importButton, undo, transfer.help, transfer.details, transfer.file)
   const filters = element('div', '', 'course-notes-filters')
   for (const [key, label] of [['all', ui.all], ['mine', ui.mine], ['marks', ui.marks]]) {
     const chip = button(label, () => {
@@ -118,26 +76,10 @@ export function mountAnnotations(scope: ParentNode) {
   toolbar.setAttribute('role', 'toolbar'); toolbar.setAttribute('aria-label', ui.selection)
   const popover = element('div', '', 'course-mark-popover'); popover.hidden = true
   popover.setAttribute('role', 'dialog'); popover.setAttribute('aria-label', ui.markMenu)
-  root.append(toggle, panel, toolbar, popover, toast); document.body.append(root)
+  readerTools.append(toggle)
+  root.append(panel, toolbar, popover, toast); document.body.append(root)
   const context = createNoteContext(article, root, ui)
 
-  function updateStorageDetails() {
-    let used = ui.storageUnknown
-    try {
-      // 按 UTF-16 估算可访问的批注键和值，包括共享存储中的其他教材。
-      let units = 0
-      for (let index = 0; index < localStorage.length; index++) {
-        const key = localStorage.key(index)
-        if (key?.startsWith(storagePrefix)) units += key.length + (localStorage.getItem(key)?.length ?? 0)
-      }
-      used = `${new Intl.NumberFormat(lang || 'en', { maximumFractionDigits: 2 }).format(units * 2 / 1024)} KiB`
-    } catch { /* 禁用存储时保留不可用提示。 */ }
-    const date = new Date(lastBackup)
-    storageDetails.replaceChildren(
-      element('span', `${ui.storageUsed} · ${used}`),
-      element('span', `${ui.lastBackup} · ${Number.isFinite(date.getTime()) ? date.toLocaleString(lang || 'en') : ui.noBackup}`),
-    )
-  }
 
   function nextTime() { return records.reduce((latest, row) => Math.max(latest, row.updatedAt), Date.now()) + 1 }
   function newId() { return globalThis.crypto?.randomUUID?.() ?? `note-${Date.now()}-${Math.random().toString(36).slice(2)}` }
@@ -194,7 +136,7 @@ export function mountAnnotations(scope: ParentNode) {
     toggle.querySelector('span')!.textContent = `${ui.toggle} (${count})`; heading.textContent = `${ui.annotations} ${count}`; undo.disabled = !history.length
     statusDot.title = storageFailed ? ui.memory : ui.saved; statusDot.setAttribute('aria-label', statusDot.title); statusDot.classList.toggle('is-warning', storageFailed)
     storageHint.hidden = !storageFailed; storageHint.textContent = storageFailed ? ui.memory : ''
-    if (panel.open && menu.open) updateStorageDetails()
+    if (panel.open && menu.open) transfer.updateStorageDetails()
     const hint = editor?.querySelector<HTMLElement>('.course-editor-hint'); if (hint) hint.textContent = storageFailed ? ui.memory : ui.auto
     const typing = !!editor?.contains(document.activeElement)
     if (force || !typing || editing?.origin !== 'panel') renderList()
@@ -225,6 +167,11 @@ export function mountAnnotations(scope: ParentNode) {
       }); more.className = 'course-note-expand'; card.append(more)
     }
     const actions = element('div', '', 'course-note-actions'); actions.append(button(ui.edit, () => openEditor(row, origin)), button(ui.remove, () => removeNote(row))); card.append(actions)
+    if (origin === 'panel' && !ranges.has(row.id)) {
+      const rebind = button(ui.rebind, () => rebindNote(row.id))
+      rebind.addEventListener('mousedown', event => event.preventDefault())
+      actions.append(rebind)
+    }
     if (origin === 'panel') {
       card.tabIndex = 0
       card.addEventListener('click', event => { if (!(event.target as Element).closest('button,textarea,input,select,a') && getSelection()?.isCollapsed) jumpTo(row.id) })
@@ -303,6 +250,26 @@ export function mountAnnotations(scope: ParentNode) {
     if (commitRecord({ ...row, deleted: true, updatedAt: nextTime() })) announce(storageFailed ? ui.memory : ui.deleted, storageFailed, true)
     popover.hidden = true
   }
+  function rebindNote(id: string) {
+    const row = records.find(item => item.id === id && !item.deleted)
+    if (!row || ranges.has(id)) return
+    const selection = getSelection()
+    const anchor = selection?.rangeCount ? selectionAnchor(article!, selection.getRangeAt(0)) : null
+    if (!anchor) {
+      rebindId = id
+      if (panel.open) closePanel()
+      announce(ui.rebindPrompt, true)
+      return
+    }
+    finishEditing()
+    if (commitRecord({ ...row, anchor, updatedAt: nextTime() })) {
+      rebindId = null
+      pending = null
+      toolbar.hidden = true
+      selection?.removeAllRanges()
+      announce(storageFailed ? ui.memory : ui.rebound, storageFailed, true)
+    }
+  }
   function openPanel() {
     document.dispatchEvent(new Event('course:notes-open'))
     finishEditing(); toolbar.hidden = true; popover.hidden = true
@@ -352,6 +319,11 @@ export function mountAnnotations(scope: ParentNode) {
     if (changed) announce(storageFailed ? ui.memory : previous ? ui.updated : ui.added, storageFailed, true)
   }
   function renderToolbar() {
+    if (rebindId) {
+      const id = rebindId
+      toolbar.replaceChildren(button(ui.rebind, () => rebindNote(id)))
+      return
+    }
     const previous = pending ? noteForSelection(article!, pending, records) : undefined
     const style = previous?.style ?? preferredPen
     toolbar.replaceChildren(penButtons(ui, style, next => addMark(next)), colorDots(ui, previous?.color, color => addMark(style, color)),
@@ -380,13 +352,14 @@ export function mountAnnotations(scope: ParentNode) {
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       toolbar.hidden = true
-      if (!popover.hidden) { popover.hidden = true; event.preventDefault() }
+      if (rebindId) { rebindId = null; toast.hidden = true; event.preventDefault() }
+      else if (!popover.hidden) { popover.hidden = true; event.preventDefault() }
       else if (editing) { finishEditing(); event.preventDefault() }
       else if (panel.open) { closePanel(); event.preventDefault() }
       return
     }
     if (editor?.contains(event.target as Node) && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); finishEditing(); return }
-    if ((event.target as Element).closest('input,textarea,select,[contenteditable]')) return
+    if (rebindId || (event.target as Element).closest('input,textarea,select,[contenteditable]')) return
     if (event.ctrlKey && event.altKey && ['h', 'n'].includes(event.key.toLowerCase())) {
       selectionChanged(); if (!pending) return
       event.preventDefault(); if (event.key.toLowerCase() === 'h') addMark('highlight'); else openEditor(pending)
