@@ -1,4 +1,5 @@
-import { normalizeGene, parseDna, renderGeneMap, renderGeneSequence, selectedSequence, reverseComplement, inRange, strandLabel } from './gene-model.mjs'
+import { normalizeGene, renderGeneMap, renderGeneSequence, selectedSequence, reverseComplement, inRange, strandLabel } from './gene-model.mjs'
+import { geneUi } from './gene-ui.mjs'
 import './gene-viewer.css'
 
 const mounted = new WeakSet<HTMLElement>()
@@ -9,11 +10,13 @@ export function mountGeneViewers(root: ParentNode = document) {
   for (const viewer of root.querySelectorAll<HTMLElement>('[data-gene-viewer]')) {
     if (mounted.has(viewer)) continue
     const get = <T extends HTMLElement>(selector: string) => viewer.querySelector<T>(selector)!
+    const lang = viewer.ownerDocument.documentElement.lang || 'zh-CN'
+    const ui = geneUi(lang)
     let gene
     try {
       gene = normalizeGene({
         name: get('[data-gene-name]').textContent,
-        sequence: parseDna(get('[data-gene-raw]').textContent ?? ''),
+        sequence: get('[data-gene-raw]').textContent ?? '',
         topology: viewer.dataset.topology,
         features: Array.from(viewer.querySelectorAll<HTMLElement>('[data-gene-annotation]'), item => ({
           name: item.querySelector('.gene-feature-name')?.textContent,
@@ -21,7 +24,7 @@ export function mountGeneViewers(root: ParentNode = document) {
           color: item.dataset.color || undefined,
           description: item.querySelector('.gene-feature-description')?.textContent ?? '',
         })),
-      })
+      }, lang)
     } catch (error) {
       get('[data-gene-status]').textContent = error instanceof Error ? error.message : String(error)
       continue
@@ -59,13 +62,13 @@ export function mountGeneViewers(root: ParentNode = document) {
     }
     const page = (nextOffset: number) => {
       offset = Math.max(0, Math.min(Math.floor((sequence.length - 1) / 600) * 600, nextOffset))
-      get('[data-gene-sequence]').innerHTML = renderGeneSequence(sequence, offset)
+      get('[data-gene-sequence]').innerHTML = renderGeneSequence(sequence, offset, undefined, lang)
       get('[data-gene-page]').textContent = `${offset + 1}–${Math.min(offset + 600, sequence.length)}`
       paint()
     }
     const select = (from: number, to: number, label = '') => {
       if (![from, to].every(value => Number.isInteger(value) && value >= 1 && value <= sequence.length) || (from > to && gene.topology === 'linear')) {
-        report(`请输入 1–${sequence.length} 内的整数坐标；线性序列的起点不能大于终点。`)
+        report(ui.coordinates(sequence.length))
         return
       }
       hideFallback()
@@ -73,27 +76,27 @@ export function mountGeneViewers(root: ParentNode = document) {
       startInput.value = String(start); endInput.value = String(end)
       copy.disabled = reverse.disabled = false
       page(Math.floor((start - 1) / 600) * 600)
-      report(`${label ? label + ' · ' : ''}${start}–${end} · ${selectedSequence(sequence, start, end).length} bp${start > end ? ' · 跨越环形起点' : ''}`)
+      report(`${label ? label + ' · ' : ''}${start}–${end} · ${selectedSequence(sequence, start, end).length} bp${start > end ? ' · ' + ui.wrap : ''}`)
     }
     const chooseFeature = (index: number) => {
       const feature: Feature = gene.features[index]
-      if (feature) { anchor = 0; select(feature.start, feature.end, `${feature.name} ${strandLabel(feature.strand)}`) }
+      if (feature) { anchor = 0; select(feature.start, feature.end, `${feature.name} ${strandLabel(feature.strand, lang)}`) }
     }
     const search = () => {
       const query = get<HTMLInputElement>('[data-gene-search]').value.replace(/\s/g, '').toUpperCase()
       matches = []; matchIndex = -1
-      if (!query) { report('输入 DNA 字母搜索正链；IUPAC 字母按字面匹配。'); return }
-      if (!/^[ACGTRYSWKMBDHVN]+$/.test(query) || query.length > sequence.length) { report('搜索无匹配：请使用不超过序列长度的 DNA 字母。'); return }
+      if (!query) { report(ui.searchHelp); return }
+      if (!/^[ACGTRYSWKMBDHVN]+$/.test(query) || query.length > sequence.length) { report(ui.invalidSearch); return }
       const haystack = gene.topology === 'circular' ? sequence + sequence.slice(0, query.length - 1) : sequence
       for (let position = haystack.indexOf(query); position >= 0 && position < sequence.length; position = haystack.indexOf(query, position + 1)) matches.push(position)
       nextMatch(query.length)
     }
     const nextMatch = (queryLength = get<HTMLInputElement>('[data-gene-search]').value.replace(/\s/g, '').length) => {
-      if (!matches.length) { report('搜索无匹配。'); return }
+      if (!matches.length) { report(ui.noMatches); return }
       matchIndex = (matchIndex + 1) % matches.length
       const position = matches[matchIndex]
       anchor = 0
-      select(position + 1, (position + queryLength - 1) % sequence.length + 1, `匹配 ${matchIndex + 1}/${matches.length}`)
+      select(position + 1, (position + queryLength - 1) % sequence.length + 1, ui.match(matchIndex + 1, matches.length))
     }
     listen(get('[data-gene-search]'), 'input', search)
     listen(viewer, 'click', event => {
@@ -104,17 +107,17 @@ export function mountGeneViewers(root: ParentNode = document) {
         zoom = fit ? 100 : Math.max(50, Math.min(200, zoom + (target.dataset.geneZoom === 'in' ? 20 : -20)))
         get('[data-gene-map]').style.setProperty('--gene-map-zoom', String(zoom / 100))
         get('[data-gene-map]').classList.toggle('gene-map-fit', fit)
-        get('[data-gene-zoom-label]').textContent = fit ? '适合窗口' : `${zoom}%`
+        get('[data-gene-zoom-label]').textContent = fit ? ui.fit : `${zoom}%`
       } else if (target.dataset.geneView) {
         view = target.dataset.geneView
-        get('[data-gene-map]').innerHTML = renderGeneMap(gene, view)
+        get('[data-gene-map]').innerHTML = renderGeneMap(gene, view, lang)
         viewer.querySelectorAll<HTMLElement>('[data-gene-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.geneView === view)))
         paint()
       } else if (target.dataset.geneFeature !== undefined || target.dataset.geneAnnotation !== undefined) {
         chooseFeature(Number(target.dataset.geneFeature ?? target.dataset.geneAnnotation))
       } else if (target.dataset.genePosition) {
         const position = Number(target.dataset.genePosition)
-        if (!anchor) { anchor = position; select(position, position); report(`起点 ${position}；再点击一个碱基确定终点。`) }
+        if (!anchor) { anchor = position; select(position, position); report(ui.pickedStart(position)) }
         else { select(Math.min(anchor, position), Math.max(anchor, position)); anchor = 0 }
       } else if (target.hasAttribute('data-gene-select')) { anchor = 0; select(startInput.valueAsNumber, endInput.valueAsNumber) }
       else if (target.hasAttribute('data-gene-next')) nextMatch()
@@ -125,7 +128,7 @@ export function mountGeneViewers(root: ParentNode = document) {
         get<HTMLInputElement>('[data-gene-search]').value = ''
         startInput.value = '1'; endInput.value = String(Math.min(60, sequence.length))
         hideFallback(); copy.disabled = reverse.disabled = true
-        page(0); report('已清除选区并回到序列起点。')
+        page(0); report(ui.cleared)
       } else if (target.hasAttribute('data-gene-copy') || target.hasAttribute('data-gene-reverse')) {
         if (!start) return
         const text = selectedSequence(sequence, start, end)
@@ -135,12 +138,12 @@ export function mountGeneViewers(root: ParentNode = document) {
           try {
             if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
             await navigator.clipboard.writeText(result)
-            if (version === copyVersion) report(`已复制 ${result.length} bp${target.hasAttribute('data-gene-reverse') ? ' 反向互补序列' : ''}。`)
+            if (version === copyVersion) report(ui.copied(result.length, target.hasAttribute('data-gene-reverse')))
           } catch {
             if (version !== copyVersion) return
             const fallback = get<HTMLTextAreaElement>('[data-gene-copy-fallback]')
             fallback.value = result; fallback.hidden = false; fallback.focus(); fallback.select()
-            report('自动复制不可用；已选中序列，请按 Ctrl+C / ⌘C 复制。')
+            report(ui.copyFallback)
           }
         })()
       }

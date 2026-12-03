@@ -131,6 +131,15 @@ test('copy buttons write the actual clipboard and explain denied or unavailable 
       await page.locator('.code pre').evaluate(element => element.remove())
       await page.locator('.code button.copy').click()
       assert.equal(await page.locator('.code [role="status"]').textContent(), ui.copyFailed)
+      await page.emulateMedia({ media: 'print', colorScheme: 'dark' })
+      for (const block of await page.locator('div.language-js, .code').all()) {
+        const styles = await block.evaluate(element => {
+          const computed = getComputedStyle(element)
+          return [computed.backgroundColor, computed.borderTopStyle]
+        })
+        assert.deepEqual(styles, ['rgb(255, 255, 255)', 'solid'])
+        assert.equal(await block.locator('button.copy').isVisible(), false)
+      }
       assert.deepEqual(errors, [])
       assert.deepEqual(requests.filter(url => /^https?:/.test(url)), [])
     } finally { await context.close() }

@@ -9,6 +9,7 @@ import { assertStandaloneResources } from './standalone-validation.mjs'
 import { renderMathWithTex } from './standalone-math.mjs'
 import { courseMarkdown } from './course-markdown.mjs'
 import { courseUi } from '../docs/.vitepress/theme/course-ui.mjs'
+import { labs } from '../docs/.vitepress/theme/labs-registry.mjs'
 import { buildOutlineTree, renderOutlineTree, outlineExcludedClasses } from '../docs/.vitepress/theme/outline-model.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,15 +50,15 @@ for (const topic of topics) {
 await mkdir(generated, { recursive: true })
 
 let renderLab
+const labNames = Object.keys(labs)
+const labImports = names => names.map(name => `import ${name} from '../docs/.vitepress/theme/components/${name}.vue'`)
 async function getLabRenderer() {
   if (renderLab) return renderLab
   const entry = path.join(generated, 'labs.ts')
   await writeFile(entry, `import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import GradientDemo from '../docs/.vitepress/theme/components/GradientDemo.vue'
-import OmicsLab from '../docs/.vitepress/theme/components/OmicsLab.vue'
-import ComputerLab from '../docs/.vitepress/theme/components/ComputerLab.vue'
-const labs = { GradientDemo, OmicsLab, ComputerLab }
+${labImports(labNames).join('\n')}
+const labs = { ${labNames.join(', ')} }
 export async function renderLab(name, mode) { return renderToString(createSSRApp(labs[name], mode ? { mode } : {})) }
 `)
   const result = await build({ root, configFile: false, plugins: [vue()],
@@ -74,17 +75,16 @@ const mathRequire = createRequire(import.meta.resolve('markdown-it-mathjax3'))
 const mathRoot = path.dirname(mathRequire.resolve('mathjax-full/package.json'))
 const mathLicense = `/*! MathJax · Copyright (c) 2017-2022 The MathJax Consortium\n${await readFile(path.join(mathRoot, 'LICENSE'), 'utf8')}\n*/`
 const { parse: parseHtml } = parserRequire('@vue/compiler-dom')
-const modes = { OmicsLab: ['signal','tpm','methyl','hic','mass','flux'], ComputerLab: ['bits','float','address','layout','stack'], GradientDemo: [] }
 const clientBundles = new Map()
 async function getClientBundle(body) {
   const used = new Set()
   function collect(node) {
     const name = node.props?.find(prop => prop.type === 6 && prop.name.toLowerCase() === 'data-course-component')?.value?.content
-    if (Object.hasOwn(modes, name)) used.add(name)
+    if (Object.hasOwn(labs, name)) used.add(name)
     for (const child of node.children ?? []) collect(child)
   }
   collect(parseHtml(body, { parseMode: 'html' }))
-  const names = Object.keys(modes).filter(name => used.has(name))
+  const names = labNames.filter(name => used.has(name))
   const key = names.join('-') || 'native'
   if (clientBundles.has(key)) return clientBundles.get(key)
   const entry = path.join(generated, `client-${key}.ts`)
@@ -92,7 +92,7 @@ async function getClientBundle(body) {
     "import { mountStandalone } from '../standalone/main'",
     ...(names.length ? [
       "import { createSSRApp } from 'vue'",
-      ...names.map(name => `import ${name} from '../docs/.vitepress/theme/components/${name}.vue'`),
+      ...labImports(names),
       `const labs = { ${names.join(', ')} }
 for (const island of Array.from(document.querySelectorAll<HTMLElement>('[data-course-component]'))) {
   const name = island.dataset.courseComponent as keyof typeof labs
@@ -165,7 +165,7 @@ async function importMarkdown(topic, manifest) {
   let article = renderer.render(chapters.join('\n\n'), env) + '\n'
   const replacements = []
   async function convert(node) {
-    if (node.type === 1 && ['CoursePanel', ...Object.keys(modes)].includes(node.tag)) {
+    if (node.type === 1 && (node.tag === 'CoursePanel' || Object.hasOwn(labs, node.tag))) {
       const attrs = new Map(node.props.map(prop => {
         if (prop.type !== 6) throw new Error('组件只支持静态属性：' + node.tag)
         return [prop.name, prop.value?.content ?? '']
@@ -179,7 +179,8 @@ async function importMarkdown(topic, manifest) {
         replacements.push({ start: node.loc.end.offset - '</CoursePanel>'.length, end: node.loc.end.offset, text: '</section>' })
       } else {
         const mode = attrs.get('mode')
-        if ([...attrs.keys()].some(key => key !== 'mode') || (modes[node.tag].length ? !modes[node.tag].includes(mode) : mode !== undefined)) throw new Error('Invalid mode for ' + node.tag + ': ' + String(mode))
+        const { modes } = labs[node.tag]
+        if ([...attrs.keys()].some(key => key !== 'mode') || (modes.length ? !modes.includes(mode) : mode !== undefined)) throw new Error('Invalid mode for ' + node.tag + ': ' + String(mode))
         if (node.children.length) throw new Error('实验组件不接受正文：' + node.tag)
         const render = await getLabRenderer()
         replacements.push({ start: node.loc.start.offset, end: node.loc.end.offset, text: '<div data-course-component="' + node.tag + '"' + (mode ? ' data-mode="' + mode + '"' : '') + '>' + await render(node.tag, mode) + '</div>' })

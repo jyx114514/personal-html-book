@@ -32,7 +32,7 @@
 }
 /* Standalone files follow the OS without JS; the site keeps its own switch. */
 @media(prefers-color-scheme:dark) {
-  :root:has(main.textbook) {
+  :root:has(main.textbook):not([data-course-theme="light"]) {
     --bg:#16181c; --surface:#1b1f25; --panel:#21262e; --panel-2:#262c35;
     --ink:#e7eaf0; --ink-2:#c2c9d4; --muted:#98a0ac;
     --line:#2e343d; --line-2:#3a424d;

@@ -1,3 +1,4 @@
+import { geneUi } from './gene-ui.mjs'
 // Native SVG map geometry. Coordinates remain 1-based/inclusive in feature data;
 // only the drawing uses zero-based boundaries and radians.
 const tau = 2 * Math.PI
@@ -44,7 +45,7 @@ export function planCircularMap(gene) {
   return { records: records.sort((a, b) => a.index - b.index), center, height, thickness }
 }
 
-function circularMap(gene) {
+function circularMap(gene, ui) {
   const plan = planCircularMap(gene)
   const { center, height, thickness } = plan
   const point = (angle, radius) => [round(center.x + Math.cos(angle) * radius), round(center.y + Math.sin(angle) * radius)]
@@ -92,10 +93,10 @@ function circularMap(gene) {
   }
   const name = escape(gene.name)
   const fontSize = Math.max(12, Math.min(23, 350 / Math.max(1, textWidth(gene.name)) * 14))
-  return `<svg class="gene-detailed-map" font-size="14" viewBox="0 0 1400 ${height}" role="img" aria-label="${name} · 环形图"><title>${name} · ${length} bp · 环形质粒图谱</title><desc>双线圆环表示序列骨架；填色箭头表示有方向的注释，无方向特征用色块表示。特征名称位于弧内或通过引线连接；左右标签已避让。坐标和注释来自输入数据。</desc><circle class="gene-backbone" cx="${center.x}" cy="${center.y}" r="390"/><circle class="gene-backbone" cx="${center.x}" cy="${center.y}" r="384"/>${ticks.join('')}<text class="gene-map-name" x="${center.x}" y="${center.y - 8}" text-anchor="middle" font-size="${round(fontSize)}">${name}</text><text class="gene-map-length" x="${center.x}" y="${center.y + 20}" text-anchor="middle">${length.toLocaleString('en-US')} bp</text>${shapes.join('\n')}${callouts.join('\n')}</svg>`
+  return `<svg class="gene-detailed-map" font-size="14" viewBox="0 0 1400 ${height}" role="img" aria-label="${name} · ${ui.circular}"><title>${name} · ${length} bp · ${ui.circularMapTitle}</title><desc>${ui.circularMapDescription}</desc><circle class="gene-backbone" cx="${center.x}" cy="${center.y}" r="390"/><circle class="gene-backbone" cx="${center.x}" cy="${center.y}" r="384"/>${ticks.join('')}<text class="gene-map-name" x="${center.x}" y="${center.y - 8}" text-anchor="middle" font-size="${round(fontSize)}">${name}</text><text class="gene-map-length" x="${center.x}" y="${center.y + 20}" text-anchor="middle">${length.toLocaleString('en-US')} bp</text>${shapes.join('\n')}${callouts.join('\n')}</svg>`
 }
 
-function linearMap(gene) {
+function linearMap(gene, ui) {
   const length = gene.sequence.length, top = 100, rowHeight = 32
   const height = Math.max(240, top + gene.features.length * rowHeight + 70)
   const x = position => round(310 + position / length * 1040)
@@ -109,7 +110,10 @@ function linearMap(gene) {
     }).join('')
     return `<g class="gene-feature gene-tone-${feature.tone ?? index % 3}" data-gene-feature="${index}"><title>${escape(feature.name)} · ${feature.start}–${feature.end}</title><path class="gene-linear-guide" d="M310,${y} H1350"/><text x="285" y="${y + 4}" text-anchor="end" data-gene-map-label="${index}">${escape(feature.name)}</text>${blocks}</g>`
   }).join('')
-  return `<svg class="gene-detailed-map" font-size="14" viewBox="0 0 1400 ${height}" role="img" aria-label="${escape(gene.name)} · 线性图"><title>${escape(gene.name)} · ${length} bp</title><text class="gene-map-name" x="700" y="30" text-anchor="middle" font-size="23">${escape(gene.name)}</text><path class="gene-backbone" d="M310 60 H1350 M310 65 H1350"/><text class="gene-map-coordinate" x="310" y="84">1</text><text class="gene-map-coordinate" x="1350" y="84" text-anchor="end">${length.toLocaleString('en-US')} bp</text>${shapes}</svg>`
+  return `<svg class="gene-detailed-map" font-size="14" viewBox="0 0 1400 ${height}" role="img" aria-label="${escape(gene.name)} · ${ui.linear}"><title>${escape(gene.name)} · ${length} bp</title><text class="gene-map-name" x="700" y="30" text-anchor="middle" font-size="23">${escape(gene.name)}</text><path class="gene-backbone" d="M310 60 H1350 M310 65 H1350"/><text class="gene-map-coordinate" x="310" y="84">1</text><text class="gene-map-coordinate" x="1350" y="84" text-anchor="end">${length.toLocaleString('en-US')} bp</text>${shapes}</svg>`
 }
 
-export const renderPlasmidMap = (gene, view = gene.topology) => view === 'circular' ? circularMap(gene) : linearMap(gene)
+export function renderPlasmidMap(gene, view = gene.topology, lang) {
+  const ui = geneUi(lang)
+  return view === 'circular' ? circularMap(gene, ui) : linearMap(gene, ui)
+}

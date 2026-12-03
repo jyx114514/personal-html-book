@@ -18,7 +18,7 @@ A fresh clone contains no textbook data. Before building, prepare or restore loc
 
 1. `content/<topic>/manifest.json` — topic metadata.
 2. `dist/<topic>.html` — the authoritative body of an existing textbook; for a first build, supply the Markdown chapters listed in the manifest instead.
-3. For site mode, provide `docs/index.md`, chapters, and page assets. A missing home page makes the build fail explicitly with a non-zero exit code; preset navigation only shows pages that exist locally, and new chapters may require edits to `docs/.vitepress/config.mts`.
+3. For site mode, provide `docs/index.md`, chapters and page assets. The build requires a home page. The sidebar discovers Markdown under `docs/chapters/`, groups it by directory, and sorts and labels entries by filename.
 
 Manifest format; the topic id uses lowercase letters, digits, and hyphens:
 
@@ -69,7 +69,7 @@ Code and text blocks reuse the toolbar in `docs/.vitepress/theme/custom.css`: a 
 
 Standalone HTML supports both highlighted code blocks and `.code` / `.code-bar` markup. If clipboard permission is denied or the API is unavailable, it selects the relevant code and displays a Ctrl+C or ⌘C instruction below the block; if selection fails, it asks the reader to copy manually. Feedback supports Chinese, English, and screen readers without covering code. Browser regression clicks the actual buttons, reads the clipboard, and verifies feedback when permission is denied or the API is missing.
 
-Shared styles generate text for empty highlighted-code copy buttons. Buttons that already contain text display their original label without a second pseudo-element label. Success feedback uses that same text position and restores the original label and child nodes afterward, avoiding duplicate text or a second overflowing line.
+Standalone HTML prints code blocks with a light background and border and hides copy buttons.
 
 The outline keeps its fixed left desktop layout and collapsible top navigation on narrow screens, nesting body headings from H2 through H6. Parent headings remain links; arrows or the keyboard expand their subsections. Newly exported outlines use native `details`, which work with JavaScript disabled. Headings inside experiment containers are excluded; mark custom experiments with `data-course-outline="exclude"`. Give manually authored HTML headings stable, unique `id` values. Resource refresh preserves the existing body, while the runtime enhances historical flat outlines with subsections.
 
@@ -168,7 +168,9 @@ The “Notes” panel groups annotations by section for review, with All / My no
 
 Each textbook allows up to 2000 active annotations, counting both marks and notes. Deletion immediately releases active capacity. Deletion records remain in JSON backups to prevent older backups from resurrecting deleted annotations during merging, and do not count toward the active limit. Backup file size limits and the browser's storage quota still apply.
 
-Annotations stay in the current browser and do not automatically rewrite the HTML on disk. Under “More actions”, “Export JSON” and “Import JSON” back up, migrate, and restore notes, merging records for the same textbook. “Export Markdown” produces readable notes. Export first saves current input. Export JSON before moving the HTML, clearing browser data, or switching devices. Storage behavior for direct `file://` access can vary, so browser storage must not be the only backup ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage)). If storage is unavailable, full, or damaged, the interface says changes remain only in the current page and still allows exporting them.
+Annotations stay in the current browser. Use “More actions” to export or import a JSON backup, or to export Markdown. Export saves current input first, and import merges records for the same textbook. The menu shows estimated annotation storage accessible to the current page and when this book last started a JSON export. Export JSON and confirm it was saved before moving or renaming the HTML, clearing browser data, or switching devices. The browser determines the storage scope for `file://`. You can still export notes from the current page if storage fails.
+
+Use “More actions” to switch temporarily to Light, Dark or System. Reloading the page or disabling JavaScript uses the system preference.
 
 The exporter adds a stable textbook identity. Default repackaging preserves the body and keeps that identity for notes. Anchors store the quoted text and surrounding context: inserting text before a quote triggers relocation. Missing or ambiguous quotes stay in the list with an explicit message rather than guessing a new location. JSON from another textbook is rejected. Default `build:standalone <topic>` adds annotation support to existing books.
 
@@ -182,6 +184,8 @@ Interaction design references [EasyRead](https://github.com/Edwardxlai/easyread/
 Set `"lang": "en"` in the topic manifest; the default is `zh-CN`. On first import, it sets `<html lang>` and the export shell's outline heading, navigation labels, expand/collapse button, table labels, and copy-button labels. Shared shell messages support Chinese and English; other valid language tags use English shell messages without translating the body.
 
 Default repackaging preserves the existing HTML body and `lang`, including manually revised navigation and tables. For an existing file, edit `<html lang>`, outline text, and the toggle's `data-expand-label` / `data-collapse-label` directly; an existing copy-button `aria-label` is also preserved.
+
+The Gene viewer renders static labels in the textbook language and uses the current `<html lang>` for interactive feedback. When generating a native fragment directly, pass the book language as the second argument to `renderGeneViewer(input, lang)`. To translate static labels in an existing viewer, regenerate that fragment from the current HTML data, replace it and refresh the assets.
 
 Built-in experiments OmicsLab, ComputerLab, GradientDemo and the site's CourseOutline component still contain Chinese text; experiments are not translated automatically, and `OmicsLab.vue` still formats numbers with `zh-CN`. Site language, title, and navigation are configured separately in `docs/.vitepress/config.mts`.
 

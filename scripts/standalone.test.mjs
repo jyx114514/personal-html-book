@@ -227,10 +227,15 @@ test('real exporter assigns book-wide anchors and preserves human revisions and 
   assert.doesNotMatch(valid, /A &amp;amp;/)
   // Build site mode from synthetic data; no private textbook is needed.
   await writeFile(path.join(fixture, 'docs/index.md'), '# Verification\n\n$x^2$\n\n$$\nx < y\n$$\n\n<OmicsLab mode="tpm" />\n\n<ComputerLab mode="bits" />\n\n<GradientDemo />')
+  await mkdir(path.join(fixture, 'docs/chapters/algorithms'), { recursive: true })
+  await writeFile(path.join(fixture, 'docs/chapters/algorithms/tree-search.md'), '# Tree search')
+  await writeFile(path.join(fixture, 'docs/chapters/reading-notes.md'), '# Reading notes')
   execFileSync(process.execPath, ['scripts/build-site.mjs'], { cwd: fixture, stdio: 'pipe' })
   const site = await readFile(path.join(fixture, 'docs/.vitepress/dist/index.html'), 'utf8')
   assert.match(site, /Counts 与 TPM/)
   assert.match(site, /同一组位，两种整数解释/)
+  assert.match(site, /href="\/chapters\/algorithms\/tree-search"/)
+  assert.match(site, /href="\/chapters\/reading-notes"/)
   assert.equal([...site.matchAll(/<mjx-container\b/g)].length, 2, 'Site mode must actually render inline and block math')
 
   // Two topics in a single process exercise the cached Markdown renderer's locale.

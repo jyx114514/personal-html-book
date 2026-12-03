@@ -15,7 +15,11 @@ export function mountAnnotations(scope: ParentNode) {
   const lang = document.documentElement.lang
   const ui = annotationMessages[/^zh(?:-|$)/i.test(lang) ? 'zh' : 'en']
   const bookId = document.querySelector<HTMLMetaElement>('meta[name="course-topic"]')?.content || document.title
-  const storageKey = `course-annotations:v1:${bookId}`
+  const storagePrefix = 'course-annotations:v1:'
+  const storageKey = storagePrefix + bookId
+  const backupKey = `${storageKey}:last-json-export`
+  let lastBackup = ''
+  try { lastBackup = localStorage.getItem(backupKey) ?? '' } catch { /* 本页仍可导出。 */ }
   let records: ReadingNote[] = [], storageFailed = false
   const readStored = () => { const raw = localStorage.getItem(storageKey); return raw ? parseNoteFile(raw, bookId).records : [] }
   try { records = readStored() } catch { storageFailed = true }
@@ -42,7 +46,19 @@ export function mountAnnotations(scope: ParentNode) {
   const menuBody = element('div', '', 'course-notes-menu-body'); menu.append(summary, menuBody)
   header.append(heading, statusDot, searchToggle, menu, iconButton(ui.close, 'close', closePanel))
   const storageHint = element('p', '', 'course-notes-storage'); storageHint.hidden = true; storageHint.setAttribute('role', 'status')
-  const help = element('p', ui.help, 'course-notes-help')
+  const help = element('p', location.protocol === 'file:' ? `${ui.help} ${ui.fileStorage}` : ui.help, 'course-notes-help')
+  const storageDetails = element('p', '', 'course-notes-storage-details')
+  const theme = element('select')
+  theme.append(new Option(ui.systemTheme, 'system'), new Option(ui.lightTheme, 'light'), new Option(ui.darkTheme, 'dark'))
+  const themeSetting = element('label', ui.theme, 'course-notes-theme')
+  themeSetting.append(theme)
+  theme.addEventListener('change', () => {
+    const html = document.documentElement
+    if (theme.value === 'system') delete html.dataset.courseTheme
+    else html.dataset.courseTheme = theme.value
+    html.classList.toggle('dark', theme.value === 'dark')
+  })
+  menu.addEventListener('toggle', () => { if (menu.open) updateStorageDetails() })
   const toast = element('div', '', 'course-notes-toast'); toast.hidden = true; toast.setAttribute('role', 'status'); toast.setAttribute('aria-live', 'polite')
   const undo = button(ui.undo, undoLast), file = element('input')
   file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true; file.setAttribute('aria-label', ui.import)
@@ -51,7 +67,8 @@ export function mountAnnotations(scope: ParentNode) {
       const url = URL.createObjectURL(new Blob([text], { type })), link = element('a')
       link.href = url; link.download = `${bookId.replace(/[^a-z0-9_-]/gi, '-').slice(0, 100) || 'textbook'}-notes.${extension}`
       root.append(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-    } catch { announce(ui.exportError, true) }
+      return true
+    } catch { announce(ui.exportError, true); return false }
   }
   const escapeMarkdown = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   menuBody.append(
@@ -61,8 +78,14 @@ export function mountAnnotations(scope: ParentNode) {
       for (const row of orderedNotes()) lines.push(`## ${ui[row.style]} · ${ui.colors[noteColors.indexOf(row.color)]}`, '', ...escapeMarkdown(row.anchor.exact).split('\n').map(line => '> ' + line), '', noteMarkdown(row.note), '')
       download(lines.join('\n'), 'md', 'text/markdown;charset=utf-8')
     }),
-    button(ui.json, () => { flushEditor(); download(JSON.stringify(payload(), null, 2), 'json', 'application/json') }),
-    button(ui.import, () => { flushEditor(); file.click() }), undo, help, file,
+    button(ui.json, () => {
+      flushEditor()
+      if (!download(JSON.stringify(payload(), null, 2), 'json', 'application/json')) return
+      lastBackup = new Date().toISOString()
+      try { localStorage.setItem(backupKey, lastBackup) } catch { /* 本页仍显示本次时间。 */ }
+      updateStorageDetails()
+    }),
+    button(ui.import, () => { flushEditor(); file.click() }), undo, themeSetting, help, storageDetails, file,
   )
   file.addEventListener('change', async () => {
     const selected = file.files?.[0]
@@ -97,6 +120,24 @@ export function mountAnnotations(scope: ParentNode) {
   popover.setAttribute('role', 'dialog'); popover.setAttribute('aria-label', ui.markMenu)
   root.append(toggle, panel, toolbar, popover, toast); document.body.append(root)
   const context = createNoteContext(article, root, ui)
+
+  function updateStorageDetails() {
+    let used = ui.storageUnknown
+    try {
+      // 按 UTF-16 估算可访问的批注键和值，包括共享存储中的其他教材。
+      let units = 0
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index)
+        if (key?.startsWith(storagePrefix)) units += key.length + (localStorage.getItem(key)?.length ?? 0)
+      }
+      used = `${new Intl.NumberFormat(lang || 'en', { maximumFractionDigits: 2 }).format(units * 2 / 1024)} KiB`
+    } catch { /* 禁用存储时保留不可用提示。 */ }
+    const date = new Date(lastBackup)
+    storageDetails.replaceChildren(
+      element('span', `${ui.storageUsed} · ${used}`),
+      element('span', `${ui.lastBackup} · ${Number.isFinite(date.getTime()) ? date.toLocaleString(lang || 'en') : ui.noBackup}`),
+    )
+  }
 
   function nextTime() { return records.reduce((latest, row) => Math.max(latest, row.updatedAt), Date.now()) + 1 }
   function newId() { return globalThis.crypto?.randomUUID?.() ?? `note-${Date.now()}-${Math.random().toString(36).slice(2)}` }
@@ -153,6 +194,7 @@ export function mountAnnotations(scope: ParentNode) {
     toggle.querySelector('span')!.textContent = `${ui.toggle} (${count})`; heading.textContent = `${ui.annotations} ${count}`; undo.disabled = !history.length
     statusDot.title = storageFailed ? ui.memory : ui.saved; statusDot.setAttribute('aria-label', statusDot.title); statusDot.classList.toggle('is-warning', storageFailed)
     storageHint.hidden = !storageFailed; storageHint.textContent = storageFailed ? ui.memory : ''
+    if (panel.open && menu.open) updateStorageDetails()
     const hint = editor?.querySelector<HTMLElement>('.course-editor-hint'); if (hint) hint.textContent = storageFailed ? ui.memory : ui.auto
     const typing = !!editor?.contains(document.activeElement)
     if (force || !typing || editing?.origin !== 'panel') renderList()
