@@ -27,20 +27,33 @@ export function quoteAnchor(text: string, start: number, end: number): QuoteAnch
 export function locateQuote(text: string, anchor: QuoteAnchor): { start: number; end: number } | null {
   const { exact, prefix, suffix } = anchor
   if (!exact) return null
+  // 只比较 Unicode 字母和数字；空白、标点或符号本身不能证明是原来的位置。
+  // 按码点拆分，避免把生僻汉字等字符的半个代理对误算成上下文证据。
+  const characters = (value: string) => value.match(/[\p{L}\p{N}]/gu) ?? []
+  const before = characters(prefix), after = characters(suffix)
   const contextScore = (start: number) => {
+    const left = characters(text.slice(Math.max(0, start - 32), start))
+    const right = characters(text.slice(start + exact.length, start + exact.length + 32))
     let score = 0
-    for (let i = 1; i <= prefix.length && text[start - i] === prefix[prefix.length - i]; i++) score++
-    for (let i = 0; i < suffix.length && text[start + exact.length + i] === suffix[i]; i++) score++
+    for (let i = 1; i <= before.length && left[left.length - i] === before[before.length - i]; i++) score++
+    for (let i = 0; i < after.length && right[i] === after[i]; i++) score++
     return score
   }
-  if (text.slice(anchor.start, anchor.end) === exact && contextScore(anchor.start) === prefix.length + suffix.length) return { start: anchor.start, end: anchor.end }
+  // 原偏移、原文和完整原始上下文都未变时保留直接定位，兼容仅有空白或标点的旧锚点。
+  // 这里必须比较原始字符，不能让忽略格式后的匹配冒充“未编辑”。
+  if (text.slice(anchor.start, anchor.end) === exact &&
+    text.slice(Math.max(0, anchor.start - prefix.length), anchor.start) === prefix &&
+    text.slice(anchor.end, anchor.end + suffix.length) === suffix) return { start: anchor.start, end: anchor.end }
   let best = -1, score = -1, ambiguous = false
   for (let at = text.indexOf(exact); at >= 0; at = text.indexOf(exact, at + 1)) {
     const next = contextScore(at)
     if (next > score) { best = at; score = next; ambiguous = false }
     else if (next === score) ambiguous = true
   }
-  return best < 0 || ambiguous ? null : { start: best, end: best + exact.length }
+  // 搜索新位置时，保存过上下文的批注至少要匹配部分字母或数字。
+  // 无上下文的旧批注保留原规则；局部文字及格式编辑后仍可用剩余上下文恢复。
+  const unsupported = prefix.length + suffix.length > 0 && score === 0
+  return best < 0 || ambiguous || unsupported ? null : { start: best, end: best + exact.length }
 }
 
 export function parseNoteFile(raw: string, bookId: string): NoteFile {

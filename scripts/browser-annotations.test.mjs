@@ -33,14 +33,14 @@ Additional text for navigation. 本文支持离线高亮与笔记。
 
 <p id="same-b">Repeated sentence.</p>
 `
-async function prepare(t) {
+async function prepare(t, markdown = source) {
   const { fixture, cleanup } = await createFixture()
   t.after(cleanup)
   for (const lang of ['zh', 'en']) {
     const topic = `notes-${lang}`, folder = path.join(fixture, 'content', topic)
     await mkdir(folder, { recursive: true })
     await writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ topic, title: 'Reading with notes', lang: lang === 'zh' ? 'zh-CN' : 'en', output: `${topic}.html`, chapters: ['one.md'], noteMath: lang === 'en' ? false : undefined }))
-    await writeFile(path.join(folder, 'one.md'), source)
+    await writeFile(path.join(folder, 'one.md'), markdown)
   }
   execFileSync(process.execPath, ['scripts/build-standalone.mjs', 'notes-zh', 'notes-en'], { cwd: fixture, stdio: 'pipe' })
   const runtime = browserRuntime(), browser = await launchBrowser(runtime)
@@ -562,6 +562,99 @@ test('reselecting the same range updates one mark and keeps its note across colo
     } finally { await context.close() }
   }
 })
+
+for (const separator of ['', ' \t', '，：']) {
+  test(`deleted quotes stay orphaned and formatting edits recover in both renderers (${JSON.stringify(separator)})`, async t => {
+    // 分别覆盖零分、仅空白得分、仅标点得分；两处引文附近的实质文字完全不同。
+    const markdown = `# Quote recovery
+
+## Anchors
+
+<p id="removed">${'甲'.repeat(40)}${separator}<span id="original-quote">共享术语</span>${separator}${'乙'.repeat(40)}</p>
+
+<p id="survivor">${'丙'.repeat(40)}${separator}<span id="other-quote">共享术语</span>${separator}${'丁'.repeat(40)}</p>
+
+<p id="recover">${'戊'.repeat(40)}${separator}<span id="recover-quote">可<strong>恢复</strong>原文</span>${separator}${'己'.repeat(40)}</p>
+`
+    const { fixture, browser, url } = await prepare(t, markdown)
+    const book = path.join(fixture, 'dist/notes-zh.html'), original = await readFile(book, 'utf8')
+    for (const fallback of [false, true]) {
+      await writeFile(book, original)
+      const context = await browser.newContext({ offline: true, viewport: { width: 1280, height: 1000 } })
+      try {
+        if (fallback) await context.addInitScript(() => Object.defineProperty(window, 'Highlight', { configurable: true, value: undefined }))
+        const page = await context.newPage(), errors = [], requests = []
+        page.on('pageerror', error => errors.push(error.message))
+        page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()) })
+        await page.goto(url('zh'))
+        const toolbar = page.getByRole('toolbar'), panel = page.locator('.course-notes-panel')
+        await select(page, '#original-quote')
+        await toolbar.getByRole('button', { name: '笔记', exact: true }).click()
+        await page.locator('.course-notes-editor textarea').fill('只属于已删除段落的笔记')
+        await page.keyboard.press('Control+Enter')
+        await select(page, '#recover-quote')
+        await toolbar.getByRole('button', { name: '蓝色', exact: true }).click()
+        const saved = await stored(page), orphan = saved.find(row => row.anchor.exact === '共享术语')
+        assert.equal(orphan.anchor.prefix, '甲'.repeat(32 - separator.length) + separator)
+        assert.equal(orphan.anchor.suffix, separator + '乙'.repeat(32 - separator.length))
+
+        // 修改实际导出的 HTML 并重载，覆盖持久化、重新索引和页面初始化路径。
+        const edited = original.replace(/<p id="removed">[\s\S]*?<\/p>/, '')
+          .replace('<article class="vp-doc">', '<article class="vp-doc"><p>新增导言，改变原有偏移。</p>')
+          .replace('戊'.repeat(40) + separator, '庚'.repeat(40) + '：“')
+          .replace(`${separator}${'己'.repeat(40)}`, `”！\n${'己'.repeat(40)}`)
+        await writeFile(book, edited)
+        await page.reload()
+        await page.locator('.course-notes-toggle').click()
+        assert.equal(await panel.locator('.course-note-orphan').count(), 1)
+        const missing = panel.locator('.course-note-card').filter({ hasText: orphan.note })
+        assert.equal(await missing.locator('.course-note-quote').isDisabled(), true)
+        assert.equal(await missing.getByRole('button', { name: '重新绑定到选区', exact: true }).isVisible(), true)
+        assert.deepEqual(await stored(page), saved, 'Failed resolution must retain the v1 note and its original anchor')
+        if (fallback) {
+          assert.equal(await page.locator('#survivor mark').count(), 0)
+          assert.equal((await page.locator('#recover mark').allTextContents()).join(''), '可恢复原文')
+        } else {
+          assert.equal(await page.evaluate(() => CSS.highlights.get('course-note-yellow-highlight').size), 0)
+          assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get('course-note-blue-highlight')].map(range => ({ text: range.toString(), host: range.commonAncestorContainer.parentElement.closest('p').id }))), [{ text: '可恢复原文', host: 'recover' }])
+        }
+        const [download] = await Promise.all([
+          page.waitForEvent('download'),
+          (async () => { await more(page); await panel.getByRole('button', { name: '导出 JSON', exact: true }).click() })(),
+        ])
+        const backup = await readFile(await download.path(), 'utf8')
+        assert.deepEqual(JSON.parse(backup).records, saved)
+        await panel.locator('input[type=file]').setInputFiles({ name: 'v1.json', mimeType: 'application/json', buffer: Buffer.from(backup) })
+        await page.locator('.course-notes-toast').filter({ hasText: '笔记已合并导入' }).waitFor()
+        assert.equal(await panel.locator('.course-note-orphan').count(), 1)
+        await page.getByRole('button', { name: '关闭笔记', exact: true }).click()
+
+        await select(page, '#recover-quote')
+        await toolbar.getByRole('button', { name: '青绿色', exact: true }).click()
+        assert.equal((await stored(page)).length, 2, 'Recovered selection must reuse its old annotation after edits')
+        assert.equal((await stored(page)).find(row => row.id !== orphan.id).color, 'teal')
+        await select(page, '#other-quote')
+        assert.equal(await toolbar.locator('[data-color][aria-pressed="true"]').count(), 0)
+        await toolbar.getByRole('button', { name: '蓝色', exact: true }).click()
+        assert.equal((await stored(page)).length, 3, 'An unrelated same-text selection must create an independent mark')
+        assert.deepEqual((await stored(page)).find(row => row.id === orphan.id), orphan)
+        await page.locator('.course-notes-toggle').click()
+        await missing.getByRole('button', { name: '重新绑定到选区', exact: true }).click()
+        await select(page, '#other-quote')
+        await toolbar.getByRole('button', { name: '重新绑定到选区', exact: true }).click()
+        await page.reload()
+        await page.locator('.course-notes-toggle').click()
+        assert.equal(await panel.locator('.course-note-orphan').count(), 0)
+        const rebound = (await stored(page)).find(row => row.id === orphan.id)
+        assert.deepEqual({ ...rebound, anchor: orphan.anchor, updatedAt: orphan.updatedAt }, orphan)
+        assert.equal(rebound.anchor.prefix, '丙'.repeat(32 - separator.length) + separator)
+        assert.equal(rebound.anchor.suffix, separator + '丁'.repeat(32 - separator.length))
+        assert.deepEqual(errors, [])
+        assert.deepEqual(requests, [])
+      } finally { await context.close() }
+    }
+  })
+}
 
 test('cross-paragraph keyboard annotations and undo preserve notes added in another tab', async t => {
   const { browser, url } = await prepare(t)

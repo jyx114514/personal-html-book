@@ -46,6 +46,91 @@ test('quote anchors survive inserted text and refuse missing or ambiguous matche
   assert.equal(quoteAnchor('abc', -1, 3), null)
 })
 
+test('stored context must support a match even when the only remaining quote is at the old offset', () => {
+  const anchor = quoteAnchor('甲甲共享术语乙乙', 2, 6)
+  for (const text of ['丙共享术语丁', '丙丙共享术语丁丁']) {
+    for (const context of [
+      { prefix: anchor.prefix, suffix: anchor.suffix },
+      { prefix: anchor.prefix, suffix: '' },
+      { prefix: '', suffix: anchor.suffix },
+    ]) assert.equal(locateQuote(text, { ...anchor, ...context }), null)
+  }
+})
+
+test('quote recovery tolerates offset shifts and edits to either or both sides of the context', () => {
+  const anchor = quoteAnchor('甲乙丙共享术语丁戊己', 3, 7)
+  for (const text of [
+    '新增段落甲乙丙共享术语丁戊己',
+    '替换左侧共享术语丁戊己',
+    '甲乙丙共享术语替换右侧',
+    '修改丙共享术语丁修改',
+  ]) {
+    const start = text.indexOf(anchor.exact)
+    assert.deepEqual(locateQuote(text, anchor), { start, end: start + anchor.exact.length })
+  }
+  assert.equal(locateQuote('丙共享术语丁分隔丙共享术语丁', anchor), null, 'Equal positive scores remain ambiguous')
+  assert.equal(locateQuote('丙共享术语丁分隔甲乙丙共享术语丁戊己', anchor).start, 11, 'A stronger context wins')
+})
+
+test('whitespace and punctuation cannot support relocated quotes or steal a match from meaningful context', () => {
+  for (const separator of [' ', '\n\t', '\u00a0\u3000', '，。！？', '“”（）—…', '::;!?']) {
+    const original = `甲${separator}共享术语${separator}乙`
+    const start = original.indexOf('共享术语'), anchor = quoteAnchor(original, start, start + 4)
+    for (const text of [`丙${separator}共享术语${separator}丁`, `新增丙${separator}共享术语${separator}丁`]) {
+      assert.equal(locateQuote(text, anchor), null, `Formatting alone must fail: ${JSON.stringify(separator)}`)
+      assert.equal(locateQuote(text, { ...anchor, suffix: '' }), null)
+      assert.equal(locateQuote(text, { ...anchor, prefix: '' }), null)
+    }
+  }
+  const anchor = quoteAnchor('甲，，，，共享术语！！！！乙', 5, 9)
+  const text = '丙，，，，共享术语！！！！丁；甲共享术语乙'
+  const start = text.lastIndexOf('共享术语')
+  assert.deepEqual(locateQuote(text, anchor), { start, end: start + 4 }, 'Formatting length must not outrank actual context')
+  assert.equal(locateQuote('甲共享术语乙；甲，，，，共享术语！！！！乙', { ...anchor, start: 99, end: 103 }), null, 'Formatting must not break a meaningful-context tie')
+  const original = '甲，共享术语。乙', unchanged = quoteAnchor(original, 2, 6)
+  assert.deepEqual(locateQuote(`${original}；${original}`, unchanged), { start: 2, end: 6 }, 'Unchanged offsets and raw context retain the original occurrence')
+  assert.equal(locateQuote(`甲：共享术语！乙；${original}`, unchanged), null, 'Normalized equality at an old offset must not bypass ambiguity')
+})
+
+test('formatting edits preserve recovery using Unicode letters and numbers on either side', () => {
+  for (const [before, after] of [['上文', '下文'], ['alpha', 'beta'], ['αβ', 'γδ'], ['١٢', '３４'], ['𠮷', '𠮶']]) {
+    const original = `${before}：“共享术语”，${after}`
+    const start = original.indexOf('共享术语'), anchor = quoteAnchor(original, start, start + 4)
+    for (const text of [
+      `新增${before} \n共享术语\t${after}`,
+      `替换左侧；共享术语！${after}`,
+      `${before}共享术语：替换右侧`,
+    ]) {
+      const start = text.indexOf('共享术语')
+      assert.deepEqual(locateQuote(text, anchor), { start, end: start + 4 })
+    }
+  }
+})
+
+test('v1 formatting-only contexts retain unchanged offsets but cannot justify a move', () => {
+  for (const original of [' 共享术语 ', '：共享术语。']) {
+    const anchor = quoteAnchor(original, 1, 5)
+    const note = record({ anchor }), raw = file([note])
+    const parsed = parseNoteFile(raw, 'test-book')
+    assert.equal(JSON.stringify(parsed), raw)
+    assert.deepEqual(locateQuote(original, parsed.records[0].anchor), { start: 1, end: 5 })
+    assert.equal(locateQuote(`新增${original}`, parsed.records[0].anchor), null)
+    assert.deepEqual(parsed.records[0], note)
+  }
+})
+
+test('v1 notes with and without context retain their file format and legacy context-free recovery', () => {
+  const contextual = record({ anchor: quoteAnchor('甲共享术语乙', 1, 5) })
+  const legacy = record({ id: 'legacy', anchor: { ...contextual.anchor, start: 99, end: 103, prefix: '', suffix: '' } })
+  const raw = file([contextual, legacy])
+  const parsed = parseNoteFile(raw, 'test-book')
+  assert.equal(JSON.stringify(parsed), raw)
+  assert.equal(locateQuote('丙共享术语丁', parsed.records[0].anchor), null)
+  assert.deepEqual(locateQuote('丙共享术语丁', parsed.records[1].anchor), { start: 1, end: 5 })
+  assert.equal(locateQuote('共享术语共享术语', legacy.anchor), null)
+  assert.deepEqual(parsed.records, [contextual, legacy], 'Resolution must not rewrite stored notes')
+})
+
 test('annotation imports validate identity and every record without interpreting note markup', () => {
   const note = record({ note: '<img src="https://invalid.example/track"> & plain text' })
   assert.equal(parseNoteFile(file([note]), 'test-book').records[0].note, note.note)
